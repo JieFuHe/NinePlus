@@ -140,7 +140,11 @@ struct NinebotProxyClient {
         try await request(method: "POST", path: ["vehicles", sn, "engine", "stop"])
     }
 
-    func fetchDashboard(selectedSN: String? = nil, forceRefresh: Bool = true) async throws -> NinebotDashboard {
+    func fetchDashboard(
+        selectedSN: String? = nil,
+        forceRefresh: Bool = true,
+        waitForFresh: Bool = false
+    ) async throws -> NinebotDashboard {
         // Newer NinePlus servers aggregate the three live reads per vehicle and
         // apply a short session cache. Keep a 404/405 fallback so this app can
         // still work with an older container during a rolling deployment.
@@ -148,6 +152,12 @@ struct NinebotProxyClient {
             var dashboardQuery = [URLQueryItem(name: "include_travel", value: "0")]
             if forceRefresh {
                 dashboardQuery.append(URLQueryItem(name: "fresh", value: "1"))
+            }
+            if waitForFresh {
+                // A cached aggregate response can otherwise acknowledge a
+                // refresh before its new snapshot is published. The server
+                // bounds this wait and falls back to the last usable snapshot.
+                dashboardQuery.append(URLQueryItem(name: "wait_for_fresh", value: "1"))
             }
             let aggregatePayload = try await request(
                 method: "GET",
@@ -553,7 +563,8 @@ extension NinebotProxyClient {
         return NinebotDashboard(
             vehicles: snapshots,
             selectedSN: resolvedSelectedSN,
-            updatedAt: fetchedAt
+            updatedAt: fetchedAt,
+            syncState: object["sync_state"]?.stringValue
         )
     }
 

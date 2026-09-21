@@ -9,9 +9,9 @@ on:
         default: true
         type: boolean
       release_tag:
-        description: "Release tag (must match the app version; default: v48)"
+        description: "Release tag (must match the app version; default: v49)"
         required: false
-        default: v48
+        default: v49
         type: string
   push:
     branches: [main, master]
@@ -128,8 +128,10 @@ jobs:
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" "$IPA_PATH" "$CHECKSUM_PATH" --clobber
           else
+            # The tag-triggered workflow already has a remote tag. Do not pass
+            # GITHUB_SHA as --target: for annotated tags it is the tag object,
+            # not a commit SHA, and gh rejects it with exit code 1.
             gh release create "$TAG_NAME" "$IPA_PATH" "$CHECKSUM_PATH" \
-              --target "$GITHUB_SHA" \
               --title "NinePlus LiveRide $TAG_NAME" \
               --notes "Unsigned NinePlus IPA for $TAG_NAME, built by GitHub Actions from $GITHUB_SHA."
           fi

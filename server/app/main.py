@@ -44,6 +44,13 @@ CACHE_TTL_TRAVEL = max(0.0, float(os.getenv("NINEPLUS_CACHE_TTL_TRAVEL", "300"))
 # return usable data immediately while one background refresh updates it.
 DASHBOARD_SNAPSHOT_TTL = max(0.0, float(os.getenv("NINEPLUS_DASHBOARD_SNAPSHOT_TTL", "30")))
 DASHBOARD_STALE_TTL = max(0.0, float(os.getenv("NINEPLUS_DASHBOARD_STALE_TTL", "300")))
+# A foreground app open may request the just-refreshed aggregate rather than
+# an immediate stale acknowledgement. Keep this bounded so the cached home
+# screen remains responsive when the upstream cloud is slow or unavailable.
+DASHBOARD_FRESH_WAIT_TIMEOUT = min(
+    15.0,
+    max(1.0, float(os.getenv("NINEPLUS_DASHBOARD_FRESH_WAIT_TIMEOUT", "8"))),
+)
 # ``status`` already carries the dashboard battery percentage in ninecli
 # 0.1.7. Fetch the heavyweight battery detail endpoint only after the home
 # screen has painted (the web UI hydrates the selected vehicle afterwards).
@@ -2377,16 +2384,19 @@ async def dashboard(
 ):
     """Return the home screen without making every open wait on ninecli.
 
-    A cold request waits for the first snapshot. Once one exists, normal and
-    manual refreshes return the last complete snapshot immediately and trigger
-    a de-duplicated background refresh. This avoids the old behavior where a
-    refresh synchronously ran vehicles + status + battery (and often travel).
+    A cold request waits for the first snapshot. Once one exists, normal
+    requests return the last complete snapshot immediately and trigger a
+    de-duplicated background refresh. A foreground client can opt into a short,
+    bounded wait for that fresh snapshot with ``wait_for_fresh=1``. This avoids
+    the old behavior where every open synchronously ran vehicles + status +
+    battery (and often travel), while still making an app reopen show live data.
     """
     del background_tasks  # retained in the signature for API compatibility
     token, session = await auth_from_request(request, nineplus_session)
     owner = sessions[token].username
     normalized_month = normalize_month(month) or current_month_string()
     force_refresh = request.query_params.get("fresh", "").lower() in {"1", "true", "yes"}
+    wait_for_fresh = request.query_params.get("wait_for_fresh", "").lower() in {"1", "true", "yes"}
     include_travel = request.query_params.get("include_travel", "0").lower() in {"1", "true", "yes"}
 
     snapshot = session.dashboard_snapshot
@@ -2399,7 +2409,33 @@ async def dashboard(
         payload = copy.deepcopy(snapshot[1])
         refreshing = force_refresh or age > DASHBOARD_SNAPSHOT_TTL
         if refreshing:
-            await ensure_dashboard_refresh(session, owner, normalized_month, force_refresh=force_refresh)
+            task = await ensure_dashboard_refresh(
+                session,
+                owner,
+                normalized_month,
+                force_refresh=force_refresh,
+            )
+            if wait_for_fresh:
+                try:
+                    payload = copy.deepcopy(
+                        await asyncio.wait_for(
+                            asyncio.shield(task),
+                            timeout=DASHBOARD_FRESH_WAIT_TIMEOUT,
+                        )
+                    )
+                except TimeoutError:
+                    # Keep the in-flight refresh alive and return the last
+                    # usable dashboard. The next foreground poll will pick up
+                    # its atomic replacement instead of starting duplicate CLI
+                    # reads.
+                    payload["sync_state"] = "refreshing"
+                    response.headers["Cache-Control"] = "no-store"
+                    response.headers["X-NinePlus-Snapshot"] = "stale"
+                    return ok(payload)
+                payload["sync_state"] = "fresh"
+                response.headers["Cache-Control"] = "no-store"
+                response.headers["X-NinePlus-Snapshot"] = "fresh"
+                return ok(payload)
         payload["sync_state"] = "refreshing" if refreshing else "fresh"
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-NinePlus-Snapshot"] = "stale" if refreshing else "fresh"

@@ -360,7 +360,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "mini-ninebot/mini-ninebot.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-			CURRENT_PROJECT_VERSION = 48;
+			CURRENT_PROJECT_VERSION = 49;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -374,7 +374,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-			MARKETING_VERSION = 48;
+			MARKETING_VERSION = 49;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.NineBotPlus;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -394,7 +394,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "mini-ninebot/mini-ninebot.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-			CURRENT_PROJECT_VERSION = 48;
+			CURRENT_PROJECT_VERSION = 49;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -408,7 +408,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-			MARKETING_VERSION = 48;
+			MARKETING_VERSION = 49;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.NineBotPlus;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -427,7 +427,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = NinebotWidgets/NinebotWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-			CURRENT_PROJECT_VERSION = 48;
+			CURRENT_PROJECT_VERSION = 49;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -439,7 +439,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-			MARKETING_VERSION = 48;
+			MARKETING_VERSION = 49;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.NineBotPlus.NinebotWidgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -456,7 +456,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = NinebotWidgets/NinebotWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-			CURRENT_PROJECT_VERSION = 48;
+			CURRENT_PROJECT_VERSION = 49;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -468,7 +468,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-			MARKETING_VERSION = 48;
+			MARKETING_VERSION = 49;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.NineBotPlus.NinebotWidgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

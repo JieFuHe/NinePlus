@@ -169,6 +169,7 @@ final class NinebotViewModel: ObservableObject {
     private var lastAutomaticRefreshAt: Date?
     private var isPerformingSilentDashboardRefresh = false
     private var foregroundRefreshTask: Task<Void, Never>?
+    private var pendingFreshDashboardRetryTask: Task<Void, Never>?
     private var dashboardEnrichmentTask: Task<Void, Never>?
     private var dashboardTravelEnrichmentTask: Task<Void, Never>?
     // Extra pages are deliberately fetched after page one has rendered. Keep
@@ -289,24 +290,15 @@ final class NinebotViewModel: ObservableObject {
             await self.syncPushDeviceTokenIfPossible()
         }
         startForegroundRefreshLoop()
-        // Paint the persisted dashboard first. When the server already has a
-        // snapshot this returns in milliseconds and schedules a background
-        // refresh; a forced cold read is only needed when there is no local
-        // vehicle data at all. This prevents launch from waiting on every
-        // telemetry endpoint before the home screen becomes usable.
-        let hasCachedDashboard = !dashboard.vehicles.isEmpty
-        let refreshed = await refreshAutomaticallyIfPossible(force: !hasCachedDashboard)
-        if hasCachedDashboard {
-            // The stale snapshot path starts a server-side refresh. Re-read it
-            // shortly after so real live status/battery values land within the
-            // normal 3–5 second launch window without blocking first paint.
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            guard !Task.isCancelled else { return }
-            _ = await refreshAutomaticallyIfPossible(force: true)
-        } else if !refreshed, hasConnectionSession {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            _ = await refreshAutomaticallyIfPossible(force: true)
-        }
+        // Keep the persisted dashboard on screen, but always start a live
+        // refresh immediately.  The old cached-dashboard path first made a
+        // non-fresh request and only forced a refresh two seconds later; when
+        // the server snapshot was still inside its TTL, reopening the app could
+        // therefore show old vehicle data until the foreground timer fired.
+        // `waitForFresh` lets the server return the newly published snapshot
+        // (with a short bounded wait) rather than acknowledging its background
+        // refresh with the old one.
+        _ = await refreshAutomaticallyIfPossible(force: true, waitForFresh: true)
     }
 
     /// Called by ContentView whenever scenePhase returns to `.active`.
@@ -323,7 +315,7 @@ final class NinebotViewModel: ObservableObject {
             await self.syncPushDeviceTokenIfPossible()
         }
         startForegroundRefreshLoop()
-        await refreshAutomaticallyIfPossible(force: true)
+        await refreshAutomaticallyIfPossible(force: true, waitForFresh: true)
     }
 
     private func beginForegroundRefreshCycle() -> Bool {
@@ -341,6 +333,8 @@ final class NinebotViewModel: ObservableObject {
         lastBackgroundAt = Date()
         foregroundRefreshTask?.cancel()
         foregroundRefreshTask = nil
+        pendingFreshDashboardRetryTask?.cancel()
+        pendingFreshDashboardRetryTask = nil
     }
 
     private func startForegroundRefreshLoop() {
@@ -363,7 +357,10 @@ final class NinebotViewModel: ObservableObject {
         }
     }
 
-    private func refreshAutomaticallyIfPossible(force: Bool) async -> Bool {
+    private func refreshAutomaticallyIfPossible(
+        force: Bool,
+        waitForFresh: Bool = false
+    ) async -> Bool {
         guard hasConfiguration, activeSessionToken?.trimmed.isEmpty == false else { return false }
 
         // Launch and scene activation can arrive together. A request already
@@ -395,10 +392,31 @@ final class NinebotViewModel: ObservableObject {
         }
 
         lastAutomaticRefreshAt = now
-        return await refreshDashboardSilently()
+        return await refreshDashboardSilently(waitForFresh: waitForFresh)
     }
 
-    private func refreshDashboardSilently() async -> Bool {
+    private func scheduleFreshDashboardRetryIfNeeded(for dashboard: NinebotDashboard) {
+        guard dashboard.isServerRefreshPending,
+              pendingFreshDashboardRetryTask == nil else { return }
+
+        pendingFreshDashboardRetryTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.pendingFreshDashboardRetryTask = nil }
+
+            // Older servers do not understand `wait_for_fresh`, but they do
+            // expose `sync_state`. Give their already-started, de-duplicated
+            // refresh a brief head start and then fetch the published snapshot.
+            do {
+                try await Task.sleep(nanoseconds: 1_200_000_000)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, self.lastBackgroundAt == nil else { return }
+            _ = await self.refreshAutomaticallyIfPossible(force: true, waitForFresh: true)
+        }
+    }
+
+    private func refreshDashboardSilently(waitForFresh: Bool) async -> Bool {
         guard !isPerformingSilentDashboardRefresh else { return false }
         lastRefreshFailureAt = nil
         isPerformingSilentDashboardRefresh = true
@@ -416,9 +434,11 @@ final class NinebotViewModel: ObservableObject {
             // changes on the home screen.
             let refreshedDashboard = try await fetchDashboardWithSessionRecovery(
                 selectedSN: dashboard.selectedSN,
-                forceRefresh: true
+                forceRefresh: true,
+                waitForFresh: waitForFresh
             )
             let archivedDashboard = saveDashboard(refreshedDashboard)
+            scheduleFreshDashboardRetryIfNeeded(for: archivedDashboard)
             // Do not make the launch/foreground refresh wait for reverse
             // geocoding, remote images, or the optional travel/BMS reads.
             // Those operations previously kept `isRefreshingDashboard` true
@@ -531,9 +551,11 @@ final class NinebotViewModel: ObservableObject {
         await runLoadingOperation(message: "正在刷新车况") {
             let dashboard = try await self.fetchDashboardWithSessionRecovery(
                 selectedSN: self.dashboard.selectedSN,
-                forceRefresh: true
+                forceRefresh: true,
+                waitForFresh: true
             )
             let archivedDashboard = self.saveDashboard(dashboard)
+            self.scheduleFreshDashboardRetryIfNeeded(for: archivedDashboard)
             self.scheduleDashboardEnrichment(for: archivedDashboard)
             self.errorMessage = nil
             self.statusMessage = "已更新 \(Self.timeFormatter.string(from: archivedDashboard.updatedAt))"
@@ -1048,11 +1070,16 @@ final class NinebotViewModel: ObservableObject {
     /// are never persisted, so only the server-issued session is renewed.
     private func fetchDashboardWithSessionRecovery(
         selectedSN: String?,
-        forceRefresh: Bool = true
+        forceRefresh: Bool = true,
+        waitForFresh: Bool = false
     ) async throws -> NinebotDashboard {
         let client = try makeClient()
         do {
-            return try await client.fetchDashboard(selectedSN: selectedSN, forceRefresh: forceRefresh)
+            return try await client.fetchDashboard(
+                selectedSN: selectedSN,
+                forceRefresh: forceRefresh,
+                waitForFresh: waitForFresh
+            )
         } catch {
             guard Self.isUnauthorized(error) else { throw error }
 
@@ -1066,7 +1093,11 @@ final class NinebotViewModel: ObservableObject {
                    !refreshedToken.isEmpty {
                     updateSessionToken(refreshedToken)
                 }
-                return try await makeClient().fetchDashboard(selectedSN: selectedSN, forceRefresh: forceRefresh)
+                return try await makeClient().fetchDashboard(
+                    selectedSN: selectedSN,
+                    forceRefresh: forceRefresh,
+                    waitForFresh: waitForFresh
+                )
             } catch {
                 throw error
             }

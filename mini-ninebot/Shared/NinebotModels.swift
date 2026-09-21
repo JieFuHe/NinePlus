@@ -2062,6 +2062,14 @@ struct NinebotDashboard: Codable, Equatable {
     var vehicles: [NinebotVehicleSnapshot]
     var selectedSN: String?
     var updatedAt: Date
+    /// The aggregate endpoint returns `refreshing` when it has intentionally
+    /// served the last complete snapshot while publishing a newer one.
+    /// Optional keeps dashboards persisted by earlier app versions decodable.
+    var syncState: String? = nil
+
+    var isServerRefreshPending: Bool {
+        syncState?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "refreshing"
+    }
 
     var primaryVehicle: NinebotVehicleSnapshot? {
         if let selectedSN, let selected = vehicles.first(where: { $0.vehicle.sn == selectedSN }) {

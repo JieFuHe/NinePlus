@@ -2098,6 +2098,7 @@ private struct VehicleControlHero: View {
     var isLoading: Bool
     var onRingBell: () -> Void
     var onSwitchVehicle: () -> Void
+    @State private var previewMode: VehicleMotionSceneMode?
 
     var body: some View {
         VStack(spacing: 16) {
@@ -2181,9 +2182,38 @@ private struct VehicleControlHero: View {
 
             VehicleRangeHeroCard(rangeText: snapshot.state.localEstimatedMileageText)
 
-            VehicleMotionScene(snapshot: snapshot)
+            VehicleMotionScene(snapshot: snapshot, previewMode: previewMode)
                 .frame(maxWidth: .infinity)
                 .frame(height: 336)
+
+            HStack(spacing: 10) {
+                Label(
+                    previewMode.map { "演示：\($0.title)" } ?? "实时车况",
+                    systemImage: previewMode == nil ? "dot.radiowaves.left.and.right" : "eye"
+                )
+                .font(.caption.weight(.medium))
+                .foregroundStyle(previewMode == nil ? Color.teslaSecondaryText : Color.teslaGreen)
+                .lineLimit(1)
+                .contentTransition(.opacity)
+
+                Spacer(minLength: 4)
+
+                Button(action: showNextScenePreview) {
+                    HStack(spacing: 6) {
+                        Image(systemName: previewMode == nil ? "cube.transparent" : "arrow.triangle.2.circlepath")
+                        Text(previewMode == nil ? "预览下一状态" : (previewMode == .charging ? "返回真实车况" : "下一个：\(nextPreviewMode.title)"))
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.teslaPrimaryText)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Color.teslaCardBackground, in: Capsule())
+                    .overlay(Capsule().stroke(Color.teslaHairline, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("仅切换场景预览，不会改变车辆真实状态")
+            }
+            .onChange(of: snapshot.vehicle.sn) { _, _ in previewMode = nil }
 
             VStack(spacing: 12) {
                 BatteryProgressBar(value: snapshot.state.batteryFraction)
@@ -2211,6 +2241,23 @@ private struct VehicleControlHero: View {
         .padding(.horizontal, 22)
         .padding(.top, 10)
         .padding(.bottom, 4)
+    }
+
+    private var nextPreviewMode: VehicleMotionSceneMode {
+        let current = previewMode ?? VehicleMotionSceneMode.actualMode(for: snapshot)
+        return current.next
+    }
+
+    private func showNextScenePreview() {
+        withAnimation(.spring(response: 0.48, dampingFraction: 0.88)) {
+            if previewMode == nil {
+                previewMode = nextPreviewMode
+            } else if previewMode == .charging {
+                previewMode = nil
+            } else {
+                previewMode = nextPreviewMode
+            }
+        }
     }
 
     private var normalizedResolvedAddress: String? {
@@ -2305,10 +2352,28 @@ private struct VehicleRangeHeroCard: View {
     }
 }
 
-private enum VehicleMotionSceneMode: Equatable {
+private enum VehicleMotionSceneMode: CaseIterable, Equatable {
     case parked
     case riding
     case charging
+
+    var title: String {
+        switch self {
+        case .parked: return "已停稳"
+        case .riding: return "行驶中"
+        case .charging: return "充电中"
+        }
+    }
+
+    var next: VehicleMotionSceneMode {
+        guard let index = Self.allCases.firstIndex(of: self) else { return .parked }
+        return Self.allCases[(index + 1) % Self.allCases.count]
+    }
+
+    static func actualMode(for snapshot: NinebotVehicleSnapshot) -> VehicleMotionSceneMode {
+        if snapshot.state.isCharging == true { return .charging }
+        return snapshot.state.isRideActive ? .riding : .parked
+    }
 }
 
 /// 主页车辆动态场景。
@@ -2707,12 +2772,12 @@ private func aqiColor(_ value: Double?) -> Color {
 
 private struct VehicleMotionScene: View {
     var snapshot: NinebotVehicleSnapshot
+    var previewMode: VehicleMotionSceneMode? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var weatherProvider = RideWeatherProvider()
 
     private var mode: VehicleMotionSceneMode {
-        if snapshot.state.isCharging == true { return .charging }
-        return snapshot.state.isRideActive ? .riding : .parked
+        previewMode ?? VehicleMotionSceneMode.actualMode(for: snapshot)
     }
 
     var body: some View {
@@ -2732,6 +2797,7 @@ private struct VehicleMotionScene: View {
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
+            .animation(.spring(response: 0.48, dampingFraction: 0.88), value: mode)
         }
         .clipped()
         .task(id: weatherLocationKey) {
@@ -2743,14 +2809,21 @@ private struct VehicleMotionScene: View {
 
     @ViewBuilder
     private func scene(size: CGSize, phase: TimeInterval) -> some View {
-        switch mode {
-        case .parked:
-            VehicleParkedScene(snapshot: snapshot, weather: weatherProvider.snapshot, size: size, phase: phase)
-        case .riding:
-            VehicleRidingScene(snapshot: snapshot, weather: weatherProvider.snapshot, size: size, phase: phase)
-        case .charging:
-            VehicleChargingScene(snapshot: snapshot, weather: weatherProvider.snapshot, size: size)
+        Group {
+            switch mode {
+            case .parked:
+                VehicleParkedScene(snapshot: snapshot, weather: weatherProvider.snapshot, size: size, phase: phase, isPreview: previewMode != nil)
+            case .riding:
+                VehicleRidingScene(snapshot: snapshot, weather: weatherProvider.snapshot, size: size, phase: phase, isPreview: previewMode != nil)
+            case .charging:
+                VehicleChargingScene(snapshot: snapshot, weather: weatherProvider.snapshot, size: size, isPreview: previewMode != nil)
+            }
         }
+        .id(mode)
+        .transition(reduceMotion ? .opacity : .asymmetric(
+            insertion: .modifier(active: VehicleSceneFlip(angle: 68), identity: VehicleSceneFlip(angle: 0)),
+            removal: .modifier(active: VehicleSceneFlip(angle: -68), identity: VehicleSceneFlip(angle: 0))
+        ).combined(with: .opacity))
     }
 
     private var weatherLocationKey: String {
@@ -2761,11 +2834,24 @@ private struct VehicleMotionScene: View {
     }
 
     private var sceneAccessibilityLabel: String {
+        if previewMode != nil { return "车辆状态场景预览：\(mode.title)，实际车辆状态保持不变" }
         switch mode {
         case .parked: return snapshot.state.isPoweredOn == true ? "车辆已停稳，已上电" : "车辆已停稳"
         case .riding: return "车辆骑行中，实时车辆数据已更新"
         case .charging: return "车辆充电中，电量 \(snapshot.state.batteryText)，充电功率 \(snapshot.state.chargingPowerText)"
         }
+    }
+}
+
+private struct VehicleSceneFlip: ViewModifier, Animatable {
+    var angle: Double
+    var animatableData: Double {
+        get { angle }
+        set { angle = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.72)
     }
 }
 
@@ -3277,14 +3363,15 @@ private struct VehicleParkedScene: View {
     var weather: RideWeatherSnapshot
     var size: CGSize
     var phase: TimeInterval
+    var isPreview = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             VehicleSceneBackdrop(size: size, phase: phase, style: .parked, weather: weather)
 
             VehicleSceneHeader(
-                title: snapshot.state.isPoweredOn == true ? "车辆已停稳" : "车辆已停稳",
-                subtitle: snapshot.state.isPoweredOn == true ? "已上电 · 车辆状态正常" : "已锁定 · 等待下一次刷新",
+                title: "车辆已停稳",
+                subtitle: isPreview ? "场景预览 · 实际车况不变" : (snapshot.state.isPoweredOn == true ? "已上电 · 车辆状态正常" : "已锁定 · 等待下一次刷新"),
                 tint: snapshot.state.isPoweredOn == true ? Color.teslaGreen : .white
             )
             .padding(.leading, 20)
@@ -3346,6 +3433,7 @@ private struct VehicleRidingScene: View {
     var weather: RideWeatherSnapshot
     var size: CGSize
     var phase: TimeInterval
+    var isPreview = false
 
     var body: some View {
         // State indication rather than decoration: small transform-only motion
@@ -3356,7 +3444,7 @@ private struct VehicleRidingScene: View {
         return ZStack(alignment: .topLeading) {
             VehicleSceneBackdrop(size: size, phase: phase, style: .riding, weather: weather)
 
-            VehicleSceneHeader(title: "骑行中", subtitle: "实时车辆数据", tint: Color.teslaGreen)
+            VehicleSceneHeader(title: "骑行中", subtitle: isPreview ? "动态场景预览 · 实际车况不变" : "实时车辆数据", tint: Color.teslaGreen)
                 .padding(.leading, 20)
                 .padding(.top, 18)
 
@@ -3392,6 +3480,7 @@ private struct VehicleChargingScene: View {
     var snapshot: NinebotVehicleSnapshot
     var weather: RideWeatherSnapshot
     var size: CGSize
+    var isPreview = false
 
     var body: some View {
         // The vehicle itself always comes from the official vehicle interface.
@@ -3402,7 +3491,7 @@ private struct VehicleChargingScene: View {
 
             VehicleSceneHeader(
                 title: "正在充电",
-                subtitle: "预计约 \(snapshot.state.estimatedFullChargeTimeText) 充满 · \(snapshot.state.estimatedFullChargeClockText)",
+                subtitle: isPreview ? "充电场景预览 · 实际车况不变" : "预计约 \(snapshot.state.estimatedFullChargeTimeText) 充满 · \(snapshot.state.estimatedFullChargeClockText)",
                 tint: Color.teslaGreen
             )
             .padding(.leading, 20)

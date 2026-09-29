@@ -9,6 +9,7 @@ struct NinebotRecordingView: View {
     @ObservedObject var model: NinebotViewModel
     @StateObject private var recorder = NinebotRideRecorder()
     @State private var pendingRecord: NinebotRecordedRide?
+    @State private var selectedStatisticsMonth: Int?
 
     private var snapshot: NinebotVehicleSnapshot? {
         model.dashboard.primaryVehicle
@@ -24,6 +25,11 @@ struct NinebotRecordingView: View {
                     RecordingHeader(snapshot: snapshot, recorder: recorder)
                         .padding(16)
                         .ninePlusCard(cornerRadius: 28)
+
+                    MonthlyRideStatisticsCard(
+                        records: model.recordedRides(for: snapshot?.vehicle.sn),
+                        selectedMonth: $selectedStatisticsMonth
+                    )
 
                     RecordingSpeedGauge(
                         speedKmh: recorder.currentSpeedKmh,
@@ -760,6 +766,147 @@ private struct RecordingTrackPreview: View {
             )
         )
     }
+}
+
+private struct MonthlyRideStatisticsCard: View {
+    var records: [NinebotRecordedRide]
+    @Binding var selectedMonth: Int?
+
+    private let calendar = Calendar.current
+    private var months: [MonthBucket] {
+        let current = calendar.dateInterval(of: .month, for: .now)?.start ?? .now
+        return (0..<12).reversed().compactMap { offset in
+            guard let date = calendar.date(byAdding: .month, value: -offset, to: current) else { return nil }
+            let components = calendar.dateComponents([.year, .month], from: date)
+            let monthInterval = calendar.dateInterval(of: .month, for: date)
+            let rides = records.filter { record in
+                guard let monthInterval else { return false }
+                return monthInterval.contains(record.startedAt)
+            }
+            return MonthBucket(
+                key: components.year! * 100 + components.month!,
+                date: date,
+                distance: rides.reduce(0) { $0 + $1.distanceKilometers },
+                rideCount: rides.count
+            )
+        }
+    }
+
+    private var activeBucket: MonthBucket? {
+        months.first { $0.key == (selectedMonth ?? months.last?.key) }
+    }
+
+    private var maxDistance: Double { max(months.map(\.distance).max() ?? 0, 1) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("月度骑行")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(Color.teslaPrimaryText)
+                    Text("近 12 个月 · 本机记录")
+                        .font(.caption)
+                        .foregroundStyle(Color.teslaSecondaryText)
+                }
+                Spacer()
+                Image(systemName: "chart.bar.xaxis")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color.teslaGreen)
+                    .frame(width: 38, height: 38)
+                    .background(Color.teslaGreen.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(String(format: "%.1f", activeBucket?.distance ?? 0))
+                    .font(.system(size: 30, weight: .bold, design: .rounded).monospacedDigit())
+                    .contentTransition(.numericText())
+                Text("km")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.teslaSecondaryText)
+                Spacer()
+                Text("\(activeBucket?.rideCount ?? 0) 次骑行")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.teslaSecondaryText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Color.teslaCardBackground, in: Capsule())
+            }
+            .foregroundStyle(Color.teslaPrimaryText)
+
+            HStack(alignment: .bottom, spacing: 5) {
+                ForEach(months) { bucket in
+                    let isSelected = bucket.key == (selectedMonth ?? months.last?.key)
+                    VStack(spacing: 7) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) { selectedMonth = bucket.key }
+                        } label: {
+                            GeometryReader { geometry in
+                                VStack {
+                                    Spacer(minLength: 0)
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(isSelected ? Color.teslaGreen : Color.teslaGreen.opacity(bucket.distance > 0 ? 0.38 : 0.12))
+                                        .frame(height: max(4, geometry.size.height * bucket.distance / maxDistance))
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                            .frame(height: 78)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(bucket.date.formatted(.dateTime.year().month(.wide)))，\(String(format: "%.1f", bucket.distance)) 公里，\(bucket.rideCount) 次骑行")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+
+                        Text(bucket.date.formatted(.dateTime.month(.narrow)))
+                            .font(.system(size: 10, weight: isSelected ? .bold : .medium, design: .rounded))
+                            .foregroundStyle(isSelected ? Color.teslaPrimaryText : Color.teslaSecondaryText)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .padding(.top, 1)
+
+            HStack(spacing: 6) {
+                Circle().fill(Color.teslaGreen).frame(width: 6, height: 6)
+                Text(activeBucket?.date.formatted(.dateTime.year().month(.wide)) ?? "暂无数据")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color.teslaSecondaryText)
+                Spacer()
+                Text("选择柱形查看月份")
+                    .font(.caption2)
+                    .foregroundStyle(Color.teslaSecondaryText.opacity(0.8))
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(Color.teslaCardBackground)
+                .overlay(alignment: .topTrailing) {
+                    Circle()
+                        .fill(Color.teslaGreen.opacity(0.07))
+                        .frame(width: 120, height: 120)
+                        .blur(radius: 30)
+                        .offset(x: 35, y: -50)
+                        .clipped()
+                }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .stroke(Color.teslaHairline, lineWidth: 1)
+        }
+        .onChange(of: months.map(\.key)) { _, keys in
+            if let selectedMonth, !keys.contains(selectedMonth) { self.selectedMonth = keys.last }
+        }
+    }
+}
+
+private struct MonthBucket: Identifiable {
+    var key: Int
+    var date: Date
+    var distance: Double
+    var rideCount: Int
+    var id: Int { key }
 }
 
 private struct RecordingHistorySection: View {

@@ -19,11 +19,11 @@ public Ninebot developer API; Ninebot may change the user-facing cloud service
 without notice. The app therefore keeps the cloud protocol behind this stable
 server boundary instead of embedding an unsupported executable into iOS.
 
-## v50 记录统计与车辆状态场景
+## v51 修复月份筛选与手动重试
 
-- 记录页新增近 12 个月骑行统计卡，按月汇总本机 GPS 记录的公里数与次数，可选择柱形查看月度数据。
-- 首页增加明确标注的车辆状态场景预览，可在停稳、行驶、充电画面间 3D 翻转；行驶画面包含车辆位移与道路动效。预览不会更改真实车辆状态，页面状态芯片仍以实时车辆数据为准，并支持返回真实车况。
-- App 与 Widget 的 Marketing Version / Build 升至 **50**；推送 `v50` 标签后 GitHub Actions 会构建 unsigned IPA、上传 Actions Artifact，并发布 IPA 与 SHA-256 至 GitHub Release。
+- 月份筛选改为连续月份列表，已有记录稀疏或某月暂无行程时，也能直接选择并获取该月。
+- 对已同步但显示为空的月份增加“重新获取本月”，云端记录更新后无需等待缓存过期即可重试。
+- App 与 Widget 的 Marketing Version / Build 升至 **51**；推送 `v51` 标签后 GitHub Actions 会构建 unsigned IPA、上传 Actions Artifact，并发布 IPA 与 SHA-256 至 GitHub Release。
 
 ## Build and IPA
 

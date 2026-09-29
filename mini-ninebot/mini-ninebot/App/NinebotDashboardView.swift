@@ -1755,10 +1755,26 @@ private struct NinebotTripsView: View {
     }
 
     private var monthOptions: [String] {
-        var months = Set(archiveRecords.compactMap(tripMonthString(for:)))
-        months.insert(tripMonthString(for: Date()))
-        months.insert(selectedMonth)
-        return months.sorted(by: >)
+        let newestMonth = tripMonthString(for: Date())
+        let knownMonths = archiveRecords.compactMap(tripMonthString(for:))
+        let oldestMonth = min(knownMonths.min() ?? newestMonth, selectedMonth)
+
+        // Keep the picker continuous instead of showing only months that
+        // already contain rides. Sparse archives used to make whole months
+        // between two rides impossible to select and request directly.
+        var months: [String] = []
+        var month = newestMonth
+        for _ in 0..<240 {
+            months.append(month)
+            guard month > oldestMonth else { break }
+            let previous = previousTripMonth(before: month)
+            guard previous < month else { break }
+            month = previous
+        }
+        if !months.contains(selectedMonth) {
+            months.append(selectedMonth)
+        }
+        return Array(Set(months)).sorted(by: >)
     }
 
     private var filteredRecords: [NinebotRideRecord] {
@@ -6149,9 +6165,19 @@ private struct RideListSection: View {
                 Text("\(tripMonthDisplayName(selectedMonth)) 暂无行程")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.teslaPrimaryText)
-                Text("已获取服务器返回的真实行程；重新进入本月可再次更新。")
+                Text("本月已完成同步；如果云端记录刚更新，可手动重新获取。")
                     .font(.caption)
                     .foregroundStyle(Color.teslaSecondaryText)
+                if let vehicleSN {
+                    Button("重新获取本月") {
+                        Task {
+                            await model.syncTravelMonth(vehicleSN: vehicleSN, month: selectedMonth)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Color.teslaGreen)
+                    .font(.caption.weight(.semibold))
+                }
             } else {
                 Text("准备获取 \(tripMonthDisplayName(selectedMonth)) 行程")
                     .font(.subheadline.weight(.semibold))

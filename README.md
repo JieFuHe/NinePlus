@@ -25,6 +25,11 @@ server boundary instead of embedding an unsupported executable into iOS.
 - 对已同步但显示为空的月份增加“重新获取本月”，云端记录更新后无需等待缓存过期即可重试。
 - App 与 Widget 的 Marketing Version / Build 升至 **51**；推送 `v51` 标签后 GitHub Actions 会构建 unsigned IPA、上传 Actions Artifact，并发布 IPA 与 SHA-256 至 GitHub Release。
 
+## v52 充电时显示预估续航
+
+- 首页充电状态下，续航卡片明确显示“充电后预估续航”，并展示公里数。
+- App 与 Widget 的 Marketing Version / Build 升至 **52**；推送 `v52` 标签后 GitHub Actions 会构建 unsigned IPA、上传 Actions Artifact，并发布 IPA 与 SHA-256 至 GitHub Release。
+
 ## Build and IPA
 
 Version 8 updates the vehicle stage so parked, driving, and charging states

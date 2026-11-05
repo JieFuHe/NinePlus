@@ -2196,7 +2196,10 @@ private struct VehicleControlHero: View {
                 )
             }
 
-            VehicleRangeHeroCard(rangeText: snapshot.state.localEstimatedMileageText)
+            VehicleRangeHeroCard(
+                title: snapshot.state.isCharging == true ? "充电后预估续航" : "预计可行驶",
+                rangeText: snapshot.state.localEstimatedMileageText
+            )
 
             VehicleMotionScene(snapshot: snapshot, previewMode: previewMode)
                 .frame(maxWidth: .infinity)
@@ -2329,6 +2332,7 @@ private struct ChargingDashboardHero: View {
 }
 
 private struct VehicleRangeHeroCard: View {
+    var title: String
     var rangeText: String
 
     var body: some View {
@@ -2340,7 +2344,7 @@ private struct VehicleRangeHeroCard: View {
                 .background(Color.teslaGreen.opacity(0.14), in: Circle())
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("预计可行驶")
+                Text(title)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(Color.teslaSecondaryText)
                 Text(rangeText)

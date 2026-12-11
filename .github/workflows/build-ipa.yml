@@ -24,10 +24,10 @@ permissions:
 jobs:
   build-ipa:
     name: Build unsigned iOS IPA
-    # Let GitHub select the current hosted macOS image with an iOS 18-capable
-    # Xcode. This avoids pinning the workflow to a runner label that may be
-    # temporarily unavailable in a hosted queue.
-    runs-on: macos-latest
+    # Pin the hosted image so the Xcode/macOS environment does not change
+    # underneath the build. macOS 15 includes an iOS 18-capable Xcode and is
+    # sufficient for the current deployment target.
+    runs-on: macos-15
     timeout-minutes: 60
 
     steps:

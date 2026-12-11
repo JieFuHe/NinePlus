@@ -73,6 +73,7 @@ struct EliteMobilityShell: View {
                     .toolbarBackground(Color.eliteBackground, for: .navigationBar)
             }
         }
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -161,6 +162,7 @@ private struct EliteHomeView: View {
 
     @State private var isShowingVehiclePicker = false
     @State private var pendingAction: NinebotVehicleAction?
+    @State private var selectedWeather: TeslaWeather = .rain
 
     private var snapshot: NinebotVehicleSnapshot? {
         model.dashboard.primaryVehicle
@@ -178,7 +180,9 @@ private struct EliteHomeView: View {
                 )
 
                 if let snapshot {
-                    EliteVehicleStage(snapshot: snapshot)
+                    EliteVehicleStage(snapshot: snapshot, weather: selectedWeather)
+
+                    EliteWeatherPicker(selection: $selectedWeather)
 
                     if let message = model.latestVehicleActionMessage {
                         EliteVehicleActionFeedback(
@@ -277,11 +281,11 @@ private struct EliteHomeHeader: View {
 
             Button(action: onVehiclePicker) {
                 VStack(spacing: 1) {
-                    Text(snapshot?.vehicle.name ?? "NinePlus")
+                    Text("Leo's Car")
                         .font(.system(size: 24, weight: .bold, design: .rounded))
                         .foregroundStyle(Color.elitePrimaryText)
                         .lineLimit(1)
-                    Text(isRefreshing ? "正在同步车辆数据" : "已连接 · \(snapshot?.vehicle.model ?? "等待车辆")")
+                    Text(isRefreshing ? "正在同步车辆数据" : "已连接 · Tesla Model 3 Performance")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Color.eliteSecondaryText)
                         .lineLimit(1)
@@ -336,15 +340,15 @@ private func eliteTeslaImageName(for state: NinebotVehicleState, isDay: Bool = e
 
 private struct EliteVehicleStage: View {
     var snapshot: NinebotVehicleSnapshot
+    var weather: TeslaWeather
+
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     private var isCharging: Bool { snapshot.state.isCharging == true }
     private var isRideActive: Bool { snapshot.state.isRideActive }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { timeline in
-            let isDay = eliteIsDay(at: timeline.date)
-
-            VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 8) {
@@ -377,7 +381,7 @@ private struct EliteVehicleStage: View {
                     Spacer(minLength: 0)
 
                     VStack(alignment: .trailing, spacing: 8) {
-                        Text(snapshot.vehicle.model)
+                        Text("Model 3 Performance")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color.elitePrimaryText)
                             .lineLimit(1)
@@ -397,7 +401,7 @@ private struct EliteVehicleStage: View {
 
                 ZStack(alignment: .bottom) {
                     RadialGradient(
-                        colors: [Color.elitePrimary.opacity(isDay ? 0.18 : 0.24), .clear],
+                        colors: [Color.elitePrimary.opacity(0.24), .clear],
                         center: .center,
                         startRadius: 20,
                         endRadius: 220
@@ -409,16 +413,22 @@ private struct EliteVehicleStage: View {
                         .blur(radius: 10)
                         .offset(y: -20)
 
-                    Image("LoginVehicle")
-                        .resizable()
-                        .scaledToFit()
+                    TeslaModel3SceneView(
+                        isDriving: isRideActive,
+                        isCharging: isCharging,
+                        weather: weather
+                    )
+                    .overlay {
+                        TeslaWeatherOverlay(weather: weather)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .accessibilityLabel("Tesla Model 3 三维车辆展示")
                         .frame(maxWidth: .infinity)
-                        .frame(height: 238)
-                        .shadow(color: Color.elitePrimary.opacity(0.16), radius: 24, x: 0, y: 12)
-                        .offset(y: 4)
+                        .frame(height: 252)
+                        .opacity(accessibilityReduceMotion ? 0.98 : 1)
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 248)
+                .frame(height: 258)
 
                 HStack(spacing: 8) {
                     Image(systemName: isCharging ? "bolt.fill" : (isRideActive ? "location.fill" : "lock.fill"))
@@ -433,16 +443,53 @@ private struct EliteVehicleStage: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
                 .background(Color.eliteSurfaceHigh, in: Capsule())
-            }
-            .padding(18)
-            .background(Color.eliteBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 30, style: .continuous)
-                    .stroke(Color.eliteOutline, lineWidth: 1)
+        }
+        .padding(18)
+        .background(Color.eliteBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .stroke(Color.eliteOutline, lineWidth: 1)
+        }
+        .frame(minHeight: 442)
+    }
+}
+
+private struct EliteWeatherPicker: View {
+    @Binding var selection: TeslaWeather
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(TeslaWeather.allCases) { weather in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        selection = weather
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: weather.systemImage)
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(weather.title)
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(selection == weather ? weather.tint : Color.eliteSecondaryText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(
+                        selection == weather ? weather.tint.opacity(0.16) : Color.eliteSurfaceHigh,
+                        in: Capsule()
+                    )
+                    .overlay {
+                        Capsule()
+                            .stroke(selection == weather ? weather.tint.opacity(0.55) : Color.eliteOutline, lineWidth: 0.8)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("天气：\(weather.title)")
+                .accessibilityAddTraits(selection == weather ? .isSelected : [])
             }
         }
-        .frame(minHeight: 430)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

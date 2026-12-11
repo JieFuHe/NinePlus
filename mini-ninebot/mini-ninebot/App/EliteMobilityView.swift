@@ -62,6 +62,8 @@ struct EliteMobilityShell: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             EliteTabBar(selectedTab: $selectedTab)
+                .padding(.horizontal, 28)
+                .padding(.bottom, 8)
         }
         .sheet(isPresented: $showsSettings) {
             NavigationStack {
@@ -141,12 +143,11 @@ private struct EliteTabBar: View {
         .padding(.horizontal, 12)
         .padding(.top, 9)
         .padding(.bottom, 7)
-        .background(.ultraThinMaterial)
-        .background(Color.eliteBackground.opacity(0.92))
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color.white.opacity(0.08))
-                .frame(height: 0.5)
+        .background(.ultraThinMaterial, in: Capsule())
+        .background(Color.eliteSurface.opacity(0.94), in: Capsule())
+        .clipShape(Capsule())
+        .overlay {
+            Capsule().stroke(Color.white.opacity(0.10), lineWidth: 1)
         }
     }
 }
@@ -167,7 +168,7 @@ private struct EliteHomeView: View {
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 16) {
+            VStack(spacing: 14) {
                 EliteHomeHeader(
                     snapshot: snapshot,
                     isRefreshing: model.isLoading || model.isRefreshingDashboard,
@@ -187,6 +188,7 @@ private struct EliteHomeView: View {
                     }
 
                     EliteQuickControls(
+                        snapshot: snapshot,
                         activeAction: model.activeVehicleAction,
                         onAction: requestAction
                     )
@@ -213,8 +215,8 @@ private struct EliteHomeView: View {
                     }
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
             .padding(.bottom, 112)
         }
         .background(Color.eliteBackground)
@@ -341,72 +343,106 @@ private struct EliteVehicleStage: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
             let isDay = eliteIsDay(at: timeline.date)
-            ZStack(alignment: .bottom) {
-                Image(eliteTeslaImageName(for: snapshot.state, isDay: isDay))
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay {
-                        LinearGradient(
-                            colors: isDay
-                                ? [Color.white.opacity(0.10), Color.clear, Color.black.opacity(0.25)]
-                                : [Color.clear, Color.black.opacity(0.25), Color.black.opacity(0.78)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    }
-                    .clipped()
 
-                EliteGridGlow().opacity(isDay ? 0.08 : 0.18)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(isCharging ? Color.eliteWarning : Color.eliteSuccess)
+                                .frame(width: 8, height: 8)
+                                .shadow(color: (isCharging ? Color.eliteWarning : Color.eliteSuccess).opacity(0.8), radius: 7)
 
-                VStack(spacing: 0) {
-                    HStack {
-                        EliteStatusChip(
-                            title: isCharging ? "正在充电" : (isRideActive ? "车辆正在行驶中" : snapshot.state.primaryStatusText),
-                            // Driving is communicated by the scene itself and the text label.
-                            // Do not show the former cycling glyph in the card's top-left corner.
-                            systemImage: isCharging ? "bolt.fill" : (isRideActive ? nil : (snapshot.state.isLocked == true ? "lock.fill" : "power"))
-                        )
-                        Spacer()
-                        Text("更新于 \(eliteTime(snapshot.state.updatedAt))")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.82))
+                            Text(isCharging ? "充电中" : (isRideActive ? "行驶中" : "已连接"))
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color.eliteSecondaryText)
+                        }
+
+                        Text(snapshot.state.localEstimatedMileageText)
+                            .font(.system(size: 56, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.elitePrimaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.68)
+
+                        HStack(alignment: .lastTextBaseline, spacing: 5) {
+                            Text("预计可行驶")
+                            Text("·")
+                            Text(snapshot.state.batteryText)
+                        }
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color.eliteSecondaryText)
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 16)
 
                     Spacer(minLength: 0)
 
-                    if !isCharging {
-                        HStack(alignment: .bottom) {
-                            if !isRideActive {
-                                Text("车辆已停稳")
-                                    .font(.system(size: 20, weight: .bold))
-                                    .foregroundStyle(.white)
-                            }
-
-                            Spacer()
-
-                            if isRideActive {
-                                Text("D")
-                                    .font(.system(size: 25, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(Color.elitePrimaryLight)
-                                    .frame(width: 25, height: 25)
-                                    .accessibilityLabel("行驶挡位 D")
-                            } else {
-                                Image(systemName: "parkingsign.circle.fill")
-                                    .font(.system(size: 25, weight: .semibold))
-                                    .foregroundStyle(Color.elitePrimaryLight)
-                            }
+                    VStack(alignment: .trailing, spacing: 8) {
+                        Text(snapshot.vehicle.model)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.elitePrimaryText)
+                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Image(systemName: isCharging ? "bolt.fill" : "battery.100percent")
+                            Text(snapshot.state.batteryText)
                         }
-                        .padding(18)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(isCharging ? Color.eliteSuccess : Color.eliteSecondaryText)
                     }
                 }
+                .padding(.horizontal, 2)
+
+                EliteEnergyProgressBar(fraction: snapshot.state.batteryFraction, isCharging: isCharging)
+                    .frame(height: 5)
+                    .padding(.top, 12)
+
+                ZStack(alignment: .bottom) {
+                    RadialGradient(
+                        colors: [Color.elitePrimary.opacity(isDay ? 0.18 : 0.24), .clear],
+                        center: .center,
+                        startRadius: 20,
+                        endRadius: 220
+                    )
+
+                    Ellipse()
+                        .fill(Color.black.opacity(0.55))
+                        .frame(width: 280, height: 24)
+                        .blur(radius: 10)
+                        .offset(y: -20)
+
+                    Image("LoginVehicle")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 238)
+                        .shadow(color: Color.elitePrimary.opacity(0.16), radius: 24, x: 0, y: 12)
+                        .offset(y: 4)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 248)
+
+                HStack(spacing: 8) {
+                    Image(systemName: isCharging ? "bolt.fill" : (isRideActive ? "location.fill" : "lock.fill"))
+                    Text(isCharging ? snapshot.state.chargeSummaryText : (isRideActive ? "实时车况已同步" : "车辆已锁定 · 模拟数据"))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(eliteTime(snapshot.state.updatedAt))
+                        .monospacedDigit()
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color.eliteSecondaryText)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color.eliteSurfaceHigh, in: Capsule())
+            }
+            .padding(18)
+            .background(Color.eliteBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 30, style: .continuous)
+                    .stroke(Color.eliteOutline, lineWidth: 1)
             }
         }
-        .frame(height: 294)
-        .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
-        .eliteCard(cornerRadius: 32, glow: true)
+        .frame(minHeight: 430)
     }
 }
 
@@ -462,25 +498,55 @@ private struct EliteChargingPort: View {
 }
 
 private struct EliteQuickControls: View {
+    var snapshot: NinebotVehicleSnapshot
     var activeAction: NinebotVehicleAction?
     var onAction: (NinebotVehicleAction) -> Void
 
-    private let actions: [NinebotVehicleAction] = [.bell, .engineStart, .engineStop, .openBucket]
+    private let actions: [NinebotVehicleAction] = [.engineStart, .engineStop, .openBucket, .bell]
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-            ForEach(actions) { action in
-                EliteControlButton(
-                    title: action == .bell ? "寻车" : (action == .openBucket ? "打开座桶" : (action == .engineStart ? "启动" : "熄火")),
-                    systemImage: action.systemImage,
-                    isPrimary: action == .engineStart,
-                    isLoading: activeAction == action,
-                    action: { onAction(action) }
-                )
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 18) {
+                EliteLockStatusButton(isLocked: snapshot.state.isLocked != false)
+
+                ForEach(actions) { action in
+                    EliteControlButton(
+                        title: action == .bell ? "寻车" : (action == .openBucket ? "座桶" : (action == .engineStart ? "上电" : "熄火")),
+                        systemImage: action.systemImage,
+                        isPrimary: action == .engineStart,
+                        isLoading: activeAction == action,
+                        action: { onAction(action) }
+                    )
+                }
             }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 4)
         }
+        .contentMargins(.horizontal, 0, for: .scrollContent)
+        .frame(height: 78)
         .disabled(activeAction != nil)
         .opacity(activeAction == nil ? 1 : 0.84)
+    }
+}
+
+private struct EliteLockStatusButton: View {
+    var isLocked: Bool
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: isLocked ? "lock.fill" : "lock.open.fill")
+                .font(.system(size: 21, weight: .medium))
+                .foregroundStyle(Color.eliteSecondaryText)
+                .frame(width: 52, height: 52)
+                .background(Color.eliteSurfaceHigh, in: Circle())
+                .overlay(Circle().stroke(Color.eliteOutline, lineWidth: 1))
+            Text(isLocked ? "已锁车" : "未锁车")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color.eliteSecondaryText)
+        }
+        .frame(width: 62)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(isLocked ? "车辆已锁车" : "车辆未锁车")
     }
 }
 
@@ -493,31 +559,24 @@ private struct EliteControlButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 12) {
+            VStack(spacing: 8) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(isPrimary ? Color.elitePrimary : Color.elitePrimary.opacity(0.14))
-                        .frame(width: 46, height: 46)
+                    Circle()
+                        .fill(isPrimary ? Color.elitePrimary : Color.eliteSurfaceHigh)
+                        .frame(width: 52, height: 52)
                     if isLoading {
                         ProgressView().tint(isPrimary ? .white : Color.elitePrimary)
                     } else {
                         Image(systemName: systemImage)
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(isPrimary ? .white : Color.elitePrimary)
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundStyle(isPrimary ? .white : Color.eliteSecondaryText)
                     }
                 }
                 Text(title)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Color.elitePrimaryText)
-                Spacer(minLength: 0)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.eliteSecondaryText)
             }
-            .padding(12)
-            .background(Color.eliteSurface)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(Color.eliteOutline, lineWidth: 1)
-            }
+            .frame(width: 62)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
@@ -1460,21 +1519,21 @@ private extension View {
 }
 
 extension Color {
-    static let eliteBackground = Color(uiColor: .systemGroupedBackground)
-    static let eliteSurfaceLowest = Color(uiColor: .secondarySystemGroupedBackground)
-    static let eliteSurface = Color(uiColor: .secondarySystemGroupedBackground)
-    static let eliteSurfaceHigh = Color(uiColor: .tertiarySystemGroupedBackground)
-    static let eliteSurfaceBright = Color(uiColor: .quaternarySystemFill)
-    static let elitePrimary = Color(uiColor: .systemBlue)
-    static let elitePrimaryDark = Color(uiColor: .systemIndigo)
-    static let elitePrimaryLight = Color(uiColor: .systemBlue)
-    static let elitePrimaryText = Color(uiColor: .label)
-    static let eliteSecondaryText = Color(uiColor: .secondaryLabel)
-    static let eliteOutline = Color(uiColor: .separator).opacity(0.55)
-    static let eliteTrack = Color(uiColor: .systemFill)
-    static let eliteSuccess = Color(uiColor: .systemGreen)
-    static let eliteWarning = Color(uiColor: .systemOrange)
-    static let eliteError = Color(uiColor: .systemRed)
+    static let eliteBackground = Color(red: 0.035, green: 0.035, blue: 0.043)
+    static let eliteSurfaceLowest = Color(red: 0.055, green: 0.055, blue: 0.063)
+    static let eliteSurface = Color(red: 0.105, green: 0.105, blue: 0.118)
+    static let eliteSurfaceHigh = Color(red: 0.145, green: 0.145, blue: 0.158)
+    static let eliteSurfaceBright = Color(red: 0.22, green: 0.22, blue: 0.24)
+    static let elitePrimary = Color(red: 0.16, green: 0.42, blue: 1.0)
+    static let elitePrimaryDark = Color(red: 0.08, green: 0.18, blue: 0.48)
+    static let elitePrimaryLight = Color(red: 0.48, green: 0.66, blue: 1.0)
+    static let elitePrimaryText = Color.white.opacity(0.94)
+    static let eliteSecondaryText = Color.white.opacity(0.57)
+    static let eliteOutline = Color.white.opacity(0.12)
+    static let eliteTrack = Color.white.opacity(0.12)
+    static let eliteSuccess = Color(red: 0.12, green: 0.82, blue: 0.32)
+    static let eliteWarning = Color(red: 1.0, green: 0.62, blue: 0.14)
+    static let eliteError = Color(red: 1.0, green: 0.27, blue: 0.30)
 }
 
 private func eliteTime(_ date: Date) -> String {

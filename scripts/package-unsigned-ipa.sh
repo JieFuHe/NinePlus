@@ -46,12 +46,18 @@ mkdir -p "$OUTPUT_DIR" "$DERIVED_DATA"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 DERIVED_DATA="$(cd "$DERIVED_DATA" && pwd)"
 
+# Xcode 26.6 can crash in SILPerformanceInliner while whole-module
+# optimizing this SwiftUI target. The IPA is unsigned, so prefer a stable
+# unoptimized Swift compile for packaging; the Release assets and device
+# SDK are still used.
 xcodebuild \
   -project "$PROJECT" \
   -scheme "$SCHEME" \
   -sdk iphoneos \
   -configuration "$CONFIGURATION" \
   -derivedDataPath "$DERIVED_DATA" \
+  SWIFT_OPTIMIZATION_LEVEL=-Onone \
+  SWIFT_COMPILATION_MODE=singlefile \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \

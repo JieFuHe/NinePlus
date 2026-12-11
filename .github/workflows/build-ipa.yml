@@ -24,11 +24,11 @@ permissions:
 jobs:
   build-ipa:
     name: Build unsigned iOS IPA
-    # macOS 15 provides an iPhoneOS SDK compatible with the project's iOS 18
-    # deployment target. Use the runner's selected Xcode instead of a brittle
-    # absolute app path, which can disappear when GitHub refreshes its image.
-    runs-on: macos-15
-    timeout-minutes: 45
+    # macOS 14 has a stable hosted-runner pool and ships Xcode versions that
+    # support the project's iOS 18 deployment target. Use the runner's selected
+    # Xcode instead of a brittle absolute app path.
+    runs-on: macos-14
+    timeout-minutes: 60
 
     steps:
       - name: Check out source

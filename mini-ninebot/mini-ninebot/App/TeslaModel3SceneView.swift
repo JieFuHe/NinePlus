@@ -267,7 +267,7 @@ private enum TeslaModel3SceneFactory {
         let glowNode = SCNNode(geometry: underGlow)
         glowNode.name = "chargingGlow"
         glowNode.position = SCNVector3(0, 0.18, 0)
-        glowNode.rotation = SCNVector4(1, 0, 0, -.pi / 2)
+        glowNode.rotation = SCNVector4(1, 0, 0, -Float.pi / 2)
         glowNode.opacity = 0.24
         car.addChildNode(glowNode)
 
@@ -275,7 +275,7 @@ private enum TeslaModel3SceneFactory {
         floor.firstMaterial = material(color: UIColor(white: 0.02, alpha: 0.90), roughness: 0.95, metalness: 0.02)
         let floorNode = SCNNode(geometry: floor)
         floorNode.position = SCNVector3(0, 0.16, 0)
-        floorNode.rotation = SCNVector4(1, 0, 0, -.pi / 2)
+        floorNode.rotation = SCNVector4(1, 0, 0, -Float.pi / 2)
         scene.rootNode.addChildNode(floorNode)
 
         let camera = SCNCamera()

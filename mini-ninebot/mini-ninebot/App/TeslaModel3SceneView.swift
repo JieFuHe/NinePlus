@@ -295,7 +295,6 @@ private enum TeslaModel3SceneFactory {
         keyLight.type = .area
         keyLight.color = UIColor(white: 0.94, alpha: 1)
         keyLight.intensity = 720
-        keyLight.areaSize = CGSize(width: 5, height: 5)
         let keyLightNode = SCNNode()
         keyLightNode.light = keyLight
         keyLightNode.position = SCNVector3(2.2, 5.2, 4.0)

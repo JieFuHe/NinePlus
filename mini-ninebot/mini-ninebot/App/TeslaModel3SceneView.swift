@@ -474,7 +474,7 @@ private enum TeslaModel3SceneFactory {
     private static func addPillar(to car: SCNNode, x: Float, y: Float, angle: Float, material: SCNMaterial) {
         let pillar = SCNBox(width: 0.045, height: 0.44, length: 0.038, chamferRadius: 0.018)
         pillar.firstMaterial = material
-        for z in [-0.91, 0.87] {
+        for z: Float in [-0.91, 0.87] {
             let node = SCNNode(geometry: pillar)
             node.position = SCNVector3(x, y, z)
             node.eulerAngles.z = angle

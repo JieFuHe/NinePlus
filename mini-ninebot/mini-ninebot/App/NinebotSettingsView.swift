@@ -1,17 +1,17 @@
 import SwiftUI
 import UIKit
+import MapKit
 
 struct NinebotSettingsView: View {
     @ObservedObject var model: NinebotViewModel
     @Environment(\.openURL) private var openURL
-    @State private var isShowingConnectionSettings = false
 
     var body: some View {
         Group {
-            if model.hasLoginAccount {
+            if model.hasConnectionSession {
                 settingsContent
             } else {
-                NinebotLoginPage(model: model)
+                NinebotCloudLoginView(model: model)
             }
         }
     }
@@ -22,11 +22,17 @@ struct NinebotSettingsView: View {
                 SettingsProfileCard(
                     snapshot: model.dashboard.primaryVehicle,
                     accountText: model.currentAccountDisplay,
+                    dataSourceMode: model.dataSourceMode,
                     vehicleCount: model.dashboard.vehicles.count
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
                 .ninePlusCard(cornerRadius: 28)
+
+                ServerConnectionCard(model: model)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .ninePlusCard(cornerRadius: 24)
 
                 if model.errorMessage != nil || model.statusMessage != nil {
                     SettingsStatusBanner(
@@ -38,88 +44,22 @@ struct NinebotSettingsView: View {
                     .ninePlusCard(cornerRadius: 24)
                 }
 
-                DisclosureGroup(isExpanded: $isShowingConnectionSettings) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Divider()
+                DeviceNotificationsCard(model: model)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .ninePlusCard(cornerRadius: 24)
 
-                        SettingsInputField(
-                            title: "服务器地址",
-                            placeholder: "http://服务器IP:19009",
-                            systemImage: "cloud.fill",
-                            text: $model.baseURLString,
-                            keyboardType: .URL,
-                            textContentType: .URL
-                        )
-
-                        SettingsInputField(
-                            title: "访问口令（可选）",
-                            placeholder: "后台设置了 App Bearer Token 时填写",
-                            systemImage: "key.horizontal.fill",
-                            text: $model.bearerToken,
-                            isSecure: true
-                        )
-
-                        HStack(spacing: 10) {
-                            Button {
-                                isShowingConnectionSettings = false
-                            } label: {
-                                SettingsCompactButtonLabel(title: "收起", systemImage: "chevron.up")
-                            }
-                            .buttonStyle(.bordered)
-
-                            Button {
-                                Task { await model.testConnection() }
-                            } label: {
-                                SettingsCompactButtonLabel(title: "测试", systemImage: "network")
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(!hasText(model.baseURLString))
-
-                            Button {
-                                saveConnection()
-                            } label: {
-                                SettingsCompactButtonLabel(title: "保存", systemImage: "tray.and.arrow.down.fill")
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(!hasText(model.baseURLString))
-                        }
-                        .font(.subheadline.weight(.semibold))
-
-                        Text("多账号、APNs 和轮询策略在 NinePlus Platform 后台管理；后台未设置 App Bearer Token 时可留空。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        Divider()
-
-                        PushDeviceTokenRow(token: model.pushDeviceToken, hasConfiguration: model.hasConfiguration)
-
-                        Button {
-                            Task { await model.enableChargingNotifications() }
-                        } label: {
-                            SettingsButtonLabel(title: "检查权限并上报", systemImage: "bell.badge.fill")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!model.hasConfiguration)
-
-                        Button {
-                            Task { await model.syncPushDeviceToken() }
-                        } label: {
-                            SettingsButtonLabel(title: "重新上报设备", systemImage: "arrow.up.doc.fill")
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(!model.hasConfiguration)
-                    }
-                    .padding(.top, 8)
+                NavigationLink {
+                    VehicleNotificationsView(events: model.vehicleEvents)
                 } label: {
                     SettingsNavigationRow(
-                        title: "连接与通知",
-                        subtitle: connectionSummaryText,
-                        systemImage: "cloud.fill",
-                        tint: model.hasConfiguration ? .green : .orange
+                        title: "车辆通知",
+                        subtitle: model.vehicleEvents.isEmpty ? "暂无充电、骑行或报警记录" : "查看完整通知时间线 · 共 \(model.vehicleEvents.count) 条",
+                        systemImage: "bell.badge.fill"
                     )
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .buttonStyle(.plain)
                 .padding(16)
                 .ninePlusCard(cornerRadius: 24)
 
@@ -183,547 +123,534 @@ struct NinebotSettingsView: View {
         }
     }
 
-    private func hasText(_ text: String) -> Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
 
-    private var connectionSummaryText: String {
-        if model.hasConfiguration {
-            return "服务器已配置 · \(model.pushDeviceToken == nil ? "APNs 未上报" : "APNs 已就绪")"
-        }
-        return "配置服务器与通知上报"
-    }
-
-    private func saveConnection() {
-        model.saveConfiguration()
-        if model.hasConfiguration {
-            isShowingConnectionSettings = false
-            Task { await model.syncPushDeviceTokenIfPossible() }
-        }
-    }
 }
 
-private enum LoginFocusField: Hashable {
-    case phone
-    case password
-}
 
-private struct NinebotLoginPage: View {
+private struct ServerConnectionCard: View {
     @ObservedObject var model: NinebotViewModel
-    @FocusState private var focusedField: LoginFocusField?
-    @State private var isShowingConnectionSheet = false
-    @State private var isAgreementAccepted = false
-    @State private var isPasswordVisible = false
-    @State private var toastMessage: String?
-    @State private var keyboardHeight: CGFloat = 0
+
+    private var canUseAddress: Bool {
+        !model.baseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !model.isLoading
+    }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            loginBackground
-                .ignoresSafeArea()
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Image(systemName: "server.rack")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(Color.teslaGreen)
+                    .frame(width: 34, height: 34)
+                    .background(Color.teslaGreen.opacity(0.13), in: Circle())
 
-            ScrollViewReader { scrollProxy in
-                ScrollView {
-                    VStack(spacing: 0) {
-                        LoginHeroVisual()
-
-                        VStack(spacing: 18) {
-                            VStack(spacing: 12) {
-                                LoginInputRow(
-                                    placeholder: "请输入手机号",
-                                    systemImage: "iphone",
-                                    text: $model.account,
-                                    focusedField: $focusedField,
-                                    field: .phone,
-                                    keyboardType: .phonePad,
-                                    textContentType: .telephoneNumber
-                                )
-                                .id(LoginFocusField.phone)
-
-                                passwordInput
-                            }
-
-                            LoginAgreementRow(isAccepted: $isAgreementAccepted)
-
-                            Button {
-                                submitLogin()
-                            } label: {
-                                HStack(spacing: 8) {
-                                    if model.isLoading {
-                                        ProgressView()
-                                            .tint(.white)
-                                    }
-                                    Text("登录")
-                                        .font(.headline.weight(.semibold))
-                                }
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 52)
-                                .foregroundStyle(.white)
-                                .background(canSubmit ? Color.loginInk : Color.loginDisabled)
-                                .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!canSubmit || model.isLoading)
-                            .animation(.easeInOut(duration: 0.18), value: canSubmit)
-                        }
-                        .padding(18)
-                        .background(Color.loginCard)
-                        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-                        .shadow(color: Color.black.opacity(0.055), radius: 24, x: 0, y: 16)
-                        .padding(.horizontal, 22)
-                        .offset(y: keyboardHeight > 0 ? -34 : -28)
-                    }
-                    .padding(.bottom, keyboardHeight > 0 ? 160 : 24)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: focusedField) { _, field in
-                    scrollToFocusedField(field, using: scrollProxy)
-                }
-                .onChange(of: keyboardHeight) { _, height in
-                    guard height > 0 else { return }
-                    scrollToFocusedField(focusedField, using: scrollProxy)
-                }
-            }
-
-            HStack {
-                Spacer()
-                Button {
-                    isShowingConnectionSheet = true
-                } label: {
-                    Image(systemName: "gearshape.fill")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("服务器连接")
                         .font(.headline.weight(.semibold))
-                        .foregroundStyle(Color.loginInk)
-                        .frame(width: 42, height: 42)
-                        .background(.ultraThinMaterial)
-                        .clipShape(Circle())
-                }
-                .accessibilityLabel("连接设置")
-                .padding(.trailing, 18)
-                .padding(.top, 10)
-            }
-
-            if let toastMessage {
-                LoginToast(message: toastMessage)
-                    .padding(.top, 62)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: toastMessage)
-        .sheet(isPresented: $isShowingConnectionSheet) {
-            LoginConnectionSheet(model: model)
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
-            updateKeyboardHeight(from: notification)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            withAnimation(.easeOut(duration: 0.22)) {
-                keyboardHeight = 0
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var passwordInput: some View {
-        LoginInputRow(
-            placeholder: "请输入密码",
-            systemImage: "lock.fill",
-            text: $model.password,
-            focusedField: $focusedField,
-            field: .password,
-            isSecure: !isPasswordVisible,
-            textContentType: .password
-        ) {
-            Button {
-                isPasswordVisible.toggle()
-            } label: {
-                Image(systemName: isPasswordVisible ? "eye.slash.fill" : "eye.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.loginMuted)
-                    .frame(width: 30)
-            }
-        }
-        .id(LoginFocusField.password)
-    }
-
-    private var loginBackground: some View {
-        LinearGradient(
-            colors: [
-                Color(red: 0.96, green: 0.975, blue: 1.0),
-                Color(red: 0.985, green: 0.988, blue: 0.994)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
-
-    private var phoneDigits: String {
-        model.account.filter(\.isNumber)
-    }
-
-    private var isPhoneValid: Bool {
-        phoneDigits.count == 11 && phoneDigits.first == "1"
-    }
-
-    private var isPasswordValid: Bool {
-        model.password.count >= 6
-    }
-
-    private var canSubmit: Bool {
-        isAgreementAccepted && isPhoneValid && isPasswordValid
-    }
-
-    private func submitLogin() {
-        guard model.hasConfiguration else {
-            showToast("请先设置连接地址")
-            isShowingConnectionSheet = true
-            return
-        }
-        guard isPhoneValid else {
-            showToast("请输入正确的手机号")
-            focusedField = .phone
-            return
-        }
-        guard isAgreementAccepted else {
-            showToast("请先勾选用户协议")
-            return
-        }
-        guard isPasswordValid else {
-            showToast("密码至少 6 位")
-            focusedField = .password
-            return
-        }
-
-        Task {
-            await model.loginWithPassword()
-            if let error = model.errorMessage {
-                showToast(error)
-            } else {
-                showToast("登录成功")
-            }
-        }
-    }
-
-    private func showToast(_ message: String) {
-        toastMessage = message
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_700_000_000)
-            if toastMessage == message {
-                toastMessage = nil
-            }
-        }
-    }
-
-    private func updateKeyboardHeight(from notification: Notification) {
-        guard let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-        let screenHeight = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.screen.bounds.height }
-            .max() ?? frame.maxY
-        let height = max(0, screenHeight - frame.minY)
-        withAnimation(.easeOut(duration: 0.22)) {
-            keyboardHeight = height
-        }
-    }
-
-    private func scrollToFocusedField(_ field: LoginFocusField?, using proxy: ScrollViewProxy) {
-        guard let field else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-            withAnimation(.easeInOut(duration: 0.22)) {
-                proxy.scrollTo(field, anchor: .center)
-            }
-        }
-    }
-}
-
-private struct LoginConnectionSheet: View {
-    @ObservedObject var model: NinebotViewModel
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("连接设置")
-                        .font(.title2.weight(.semibold))
-                    Text("接口地址由用户自行填写；后台设置了 App 访问口令时再填口令。")
+                    Text("App 的请求会自动携带 Bearer Token")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-
-                SettingsInputField(
-                    title: "服务器地址",
-                    placeholder: "http://服务器IP:19009",
-                    systemImage: "cloud.fill",
-                    text: $model.baseURLString,
-                    keyboardType: .URL,
-                    textContentType: .URL
-                )
-
-                SettingsInputField(
-                    title: "访问口令（可选）",
-                    placeholder: "后台设置了 App Bearer Token 时填写",
-                    systemImage: "key.horizontal.fill",
-                    text: $model.bearerToken,
-                    isSecure: true
-                )
-
-                HStack(spacing: 10) {
-                    Button {
-                        Task { await model.testConnection() }
-                    } label: {
-                        SettingsCompactButtonLabel(title: "测试", systemImage: "network")
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(model.baseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                    Button {
-                        model.saveConfiguration()
-                        if model.hasConfiguration {
-                            dismiss()
-                            Task { await model.syncPushDeviceTokenIfPossible() }
-                        }
-                    } label: {
-                        SettingsCompactButtonLabel(title: "保存", systemImage: "checkmark")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.baseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-
                 Spacer(minLength: 0)
             }
-            .padding(20)
-            .background(Color.teslaPageBackground)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") {
-                        dismiss()
+
+            VStack(alignment: .leading, spacing: 7) {
+                Text("服务器地址")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Image(systemName: "link")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22)
+                    TextField("http://192.168.1.100:8765", text: $model.baseURLString)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .textContentType(.URL)
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 50)
+                .background(Color.teslaControlBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+            }
+
+            Text("局域网填写 http://服务器IP:8765；如果使用域名或反向代理，请填写完整的 https://地址。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button {
+                Task { await model.connectToService() }
+            } label: {
+                SettingsCompactButtonLabel(title: "保存并连接", systemImage: "checkmark.circle.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!canUseAddress)
+
+            HStack(spacing: 8) {
+                Image(systemName: model.bearerToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "key.slash" : "key.fill")
+                    .foregroundStyle(model.bearerToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .secondary : Color.teslaGreen)
+                Text(model.bearerToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Bearer Token：未填写" : "Bearer Token：已配置（不会显示完整内容）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private struct DeviceNotificationsCard: View {
+    @ObservedObject var model: NinebotViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Image(systemName: "bell.badge.fill")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(Color.teslaGreen)
+                    .frame(width: 34, height: 34)
+                    .background(Color.teslaGreen.opacity(0.13), in: Circle())
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("设备通知")
+                        .font(.headline.weight(.semibold))
+                    Text("充电、骑行与车辆报警会登记到本机记录；后端可向已上报的 APNs 设备发送通知。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            SettingsInputField(
+                title: "服务保护 Token（后端启用 Bearer 时必填）",
+                placeholder: "NINEPLUS_APP_BEARER_TOKEN",
+                systemImage: "key.fill",
+                text: $model.bearerToken,
+                isSecure: true,
+                textContentType: .password
+            )
+
+            PushDeviceTokenRow(token: model.pushDeviceToken, hasConfiguration: model.hasConfiguration)
+
+            HStack(spacing: 10) {
+                Button {
+                    Task { await model.enableChargingNotifications() }
+                } label: {
+                    SettingsCompactButtonLabel(
+                        title: "开启通知",
+                        systemImage: "bell.badge.fill"
+                    )
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button {
+                    Task { await model.syncPushDeviceToken() }
+                } label: {
+                    SettingsCompactButtonLabel(
+                        title: "重新上报",
+                        systemImage: "arrow.triangle.2.circlepath"
+                    )
+                }
+                .buttonStyle(.bordered)
+            }
+
+            Text("若服务器设置了 NINEPLUS_APP_BEARER_TOKEN，请先填入相同值并点“开启通知”。Token 会与 APNs 设备 Token 一起通过 HTTPS 上报，不会显示完整内容。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct VehicleNotificationsView: View {
+    var events: [NinebotVehicleEvent]
+
+    private var sortedEvents: [NinebotVehicleEvent] {
+        events.sorted { $0.occurredAt > $1.occurredAt }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if sortedEvents.isEmpty {
+                    EmptySettingsRecord(
+                        message: "刷新车况后，新的充电、骑行和报警会自动记录。",
+                        systemImage: "bell.slash"
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 180)
+                } else {
+                    ForEach(sortedEvents) { event in
+                        VehicleNotificationRecordRow(event: event)
+                    }
+                }
+            }
+            .padding(16)
+            .padding(.bottom, 32)
+        }
+        .background(Color.teslaPageBackground.ignoresSafeArea())
+        .navigationTitle("车辆通知")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct AlarmRecordsCard: View {
+    var events: [NinebotVehicleEvent]
+
+    private var notificationEvents: [NinebotVehicleEvent] {
+        events.sorted { $0.occurredAt > $1.occurredAt }
+    }
+
+    var body: some View {
+        SettingsRecordCard(
+            title: "车辆通知记录",
+            subtitle: notificationEvents.isEmpty ? "暂无充电、骑行或报警通知" : "每条均标注车辆、时间与事件位置",
+            systemImage: "tray.full.fill",
+            tint: .orange,
+            badge: notificationEvents.isEmpty ? nil : "\(notificationEvents.count)"
+        ) {
+            if notificationEvents.isEmpty {
+                EmptySettingsRecord(message: "刷新车况后，新的充电、骑行和服务端报警会自动记录。", systemImage: "checkmark.shield")
+            } else {
+                LazyVStack(spacing: 12) {
+                    ForEach(notificationEvents) { event in
+                        VehicleNotificationRecordRow(event: event)
                     }
                 }
             }
         }
     }
-
 }
 
-private struct LoginHeroVisual: View {
+private struct VehicleNotificationRecordRow: View {
+    var event: NinebotVehicleEvent
+
+    private var tint: Color {
+        switch event.type {
+        case .alarm: return .orange
+        case .chargeStarted, .chargeEnded: return Color.teslaGreen
+        case .rideStarted, .rideEnded: return .blue
+        }
+    }
+
+    private static let fullDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy年MM月dd日 HH:mm:ss"
+        return formatter
+    }()
+
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            RoundedRectangle(cornerRadius: 34, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.98),
-                            Color(red: 0.90, green: 0.94, blue: 0.99).opacity(0.86)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-
-            Circle()
-                .fill(Color.white.opacity(0.64))
-                .frame(width: 220, height: 220)
-                .offset(x: 70, y: -36)
-
-            Image("LoginVehicle")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 230, height: 170)
-                .offset(x: 36, y: 26)
-                .shadow(color: Color.black.opacity(0.16), radius: 18, x: 0, y: 12)
-
-            VStack(spacing: 10) {
-                NinePlusLoginLogo()
-                VStack(spacing: 5) {
-                    Text("欢迎登录")
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
-                        .foregroundStyle(Color.loginInk)
-                    Text("开启智能出行新体验")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Color.loginMuted)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: event.type.systemImage)
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(tint)
+                    .frame(width: 34, height: 34)
+                    .background(tint.opacity(0.14), in: Circle())
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(event.vehicleName.isEmpty ? "未知车辆" : event.vehicleName)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(Color.teslaPrimaryText)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(event.title).font(.subheadline.weight(.semibold)).foregroundStyle(tint)
+                        Text("·").foregroundStyle(.secondary)
+                        Text(Self.fullDateFormatter.string(from: event.occurredAt))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 5) {
+                        Image(systemName: "clock")
+                        Text(event.occurredAt, style: .relative)
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 }
+                Spacer(minLength: 4)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.bottom, 96)
+            Text(event.detail)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let durationMinutes = event.durationMinutes,
+               (event.type == .rideEnded || event.type == .chargeEnded) {
+                EventValuePill(title: "持续时间", value: Self.durationText(durationMinutes), systemImage: "timer")
+            }
+            if let power = event.chargingPower {
+                EventValuePill(title: "功率", value: Self.powerText(power), systemImage: "bolt.fill")
+            }
+            EventLocationMap(event: event, tint: tint)
         }
-        .frame(height: 292)
-        .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
-        .shadow(color: Color.black.opacity(0.04), radius: 22, x: 0, y: 12)
-        .padding(.horizontal, 22)
-        .padding(.top, 26)
+        .padding(14)
+        .background(Color.teslaControlBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private static func durationText(_ minutes: Double) -> String {
+        let total = max(Int(minutes.rounded()), 0)
+        let hours = total / 60
+        let remainder = total % 60
+        return hours > 0 ? "\(hours)小时\(remainder)分" : "\(remainder)分钟"
+    }
+
+    private static func powerText(_ watts: Double) -> String {
+        "\(Int(max(watts, 0).rounded())) W"
     }
 }
 
-private struct NinePlusLoginLogo: View {
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color.loginInk)
-            Image(systemName: "bolt.fill")
-                .font(.title2.weight(.black))
-                .foregroundStyle(.white)
-        }
-        .frame(width: 58, height: 58)
-        .shadow(color: Color.loginInk.opacity(0.18), radius: 16, x: 0, y: 8)
-        .accessibilityLabel("NineBot+")
-    }
-}
-
-private struct LoginInputRow<Trailing: View>: View {
-    var placeholder: String
+private struct SettingsRecordCard<Content: View>: View {
+    var title: String
+    var subtitle: String
     var systemImage: String
-    @Binding var text: String
-    @FocusState.Binding var focusedField: LoginFocusField?
-    var field: LoginFocusField
-    var isSecure = false
-    var keyboardType: UIKeyboardType = .default
-    var textContentType: UITextContentType?
-    var trailing: Trailing
-
-    init(
-        placeholder: String,
-        systemImage: String,
-        text: Binding<String>,
-        focusedField: FocusState<LoginFocusField?>.Binding,
-        field: LoginFocusField,
-        isSecure: Bool = false,
-        keyboardType: UIKeyboardType = .default,
-        textContentType: UITextContentType? = nil,
-        @ViewBuilder trailing: () -> Trailing
-    ) {
-        self.placeholder = placeholder
-        self.systemImage = systemImage
-        self._text = text
-        self._focusedField = focusedField
-        self.field = field
-        self.isSecure = isSecure
-        self.keyboardType = keyboardType
-        self.textContentType = textContentType
-        self.trailing = trailing()
-    }
+    var tint: Color
+    var badge: String?
+    @ViewBuilder var content: () -> Content
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(isFocused ? Color.loginAccent : Color.loginMuted)
-                .frame(width: 24)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: systemImage)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(tint)
+                    .frame(width: 34, height: 34)
+                    .background(tint.opacity(0.13), in: Circle())
 
-            Group {
-                if isSecure {
-                    SecureField(placeholder, text: $text)
-                } else {
-                    TextField(placeholder, text: $text)
-                        .keyboardType(keyboardType)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.headline.weight(.semibold))
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if let badge {
+                    Text(badge)
+                        .font(.caption2.monospacedDigit().weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 22, minHeight: 22)
+                        .background(.red, in: Circle())
+                        .accessibilityLabel("\(badge) 条")
                 }
             }
-            .focused($focusedField, equals: field)
-            .textContentType(textContentType)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .font(.body.weight(.medium))
-            .foregroundStyle(Color.loginInk)
-
-            trailing
+            content()
         }
-        .padding(.horizontal, 16)
-        .frame(height: 56)
-        .background(Color.loginField)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(isFocused ? Color.loginAccent : Color.loginBorder, lineWidth: isFocused ? 1.5 : 1)
-        }
-        .animation(.easeInOut(duration: 0.16), value: isFocused)
-    }
-
-    private var isFocused: Bool {
-        focusedField == field
     }
 }
 
-private extension LoginInputRow where Trailing == EmptyView {
-    init(
-        placeholder: String,
-        systemImage: String,
-        text: Binding<String>,
-        focusedField: FocusState<LoginFocusField?>.Binding,
-        field: LoginFocusField,
-        isSecure: Bool = false,
-        keyboardType: UIKeyboardType = .default,
-        textContentType: UITextContentType? = nil
-    ) {
-        self.init(
-            placeholder: placeholder,
-            systemImage: systemImage,
-            text: text,
-            focusedField: focusedField,
-            field: field,
-            isSecure: isSecure,
-            keyboardType: keyboardType,
-            textContentType: textContentType
-        ) {
+private struct EmptySettingsRecord: View {
+    var message: String
+    var systemImage: String
+
+    var body: some View {
+        Label(message, systemImage: systemImage)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .padding(.vertical, 4)
+    }
+}
+
+private struct AlarmRecordRow: View {
+    var event: NinebotVehicleEvent
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            RecordHeader(event: event, tint: .orange)
+            Text(event.detail)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            EventLocationMap(event: event, tint: .orange)
+        }
+        .padding(12)
+        .background(Color.teslaControlBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+private struct ChargingRecordRow: View {
+    var endEvent: NinebotVehicleEvent
+    var startEvent: NinebotVehicleEvent?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            RecordHeader(event: endEvent, tint: Color.teslaGreen)
+
+            HStack(spacing: 8) {
+                ChargingTimePill(title: "开始", value: startEvent.map { Self.dateFormatter.string(from: $0.occurredAt) } ?? "未返回", systemImage: "play.fill")
+                ChargingTimePill(title: "结束", value: Self.dateFormatter.string(from: endEvent.occurredAt), systemImage: "checkmark")
+            }
+
+            if let detail = startEvent?.detail, !detail.isEmpty {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                if let durationMinutes = endEvent.durationMinutes {
+                    EventValuePill(title: "总耗时", value: Self.durationText(durationMinutes), systemImage: "timer")
+                }
+                if let power = endEvent.chargingPower ?? startEvent?.chargingPower {
+                    EventValuePill(title: "充电功率", value: "\(Int(power.rounded())) W", systemImage: "bolt.fill")
+                }
+                if let temperature = endEvent.batteryTemperature ?? startEvent?.batteryTemperature {
+                    EventValuePill(title: "电池温度", value: String(format: "%.1f °C", temperature), systemImage: "thermometer.medium")
+                }
+                if let voltage = endEvent.voltage {
+                    EventValuePill(title: "结束电压", value: String(format: "%.1f V", voltage), systemImage: "gauge.with.dots.needle.67percent")
+                }
+            }
+
+            EventLocationMap(event: endEvent, tint: Color.teslaGreen)
+        }
+        .padding(12)
+        .background(Color.teslaControlBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
+
+    private static func durationText(_ minutes: Double) -> String {
+        let total = max(Int(minutes.rounded()), 0)
+        let hours = total / 60
+        let remaining = total % 60
+        return hours > 0 ? "\(hours)小时\(remaining)分" : "\(remaining)分钟"
+    }
+}
+
+private struct RecordHeader: View {
+    var event: NinebotVehicleEvent
+    var tint: Color
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: event.type.systemImage)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(tint)
+                .frame(width: 30, height: 30)
+                .background(tint.opacity(0.14), in: Circle())
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(event.title).font(.subheadline.weight(.semibold))
+                Text(event.vehicleName.isEmpty ? event.vehicleSN : event.vehicleName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if !event.vehicleSN.isEmpty, event.vehicleName != event.vehicleSN {
+                    Text("车辆 SN：\(event.vehicleSN)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            Text(Self.dateFormatter.string(from: event.occurredAt))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
+}
+
+private struct ChargingTimePill: View {
+    var title: String
+    var value: String
+    var systemImage: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: systemImage).font(.caption2.weight(.bold)).foregroundStyle(Color.teslaGreen)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.caption2).foregroundStyle(.secondary)
+                Text(value).font(.caption.monospacedDigit().weight(.semibold)).lineLimit(1).minimumScaleFactor(0.72)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(9)
+        .background(Color.teslaPageBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+private struct EventLocationMap: View {
+    var event: NinebotVehicleEvent
+    var tint: Color
+
+    var body: some View {
+        if event.hasCoordinate, let latitude = event.latitude, let longitude = event.longitude {
+            Map(position: .constant(.region(Self.region(latitude: latitude, longitude: longitude)))) {
+                Marker(event.title, systemImage: event.type.systemImage, coordinate: NinebotCoordinateTransform.mapKitCoordinate(latitude: latitude, longitude: longitude))
+                    .tint(tint)
+            }
+            .frame(height: 116)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .allowsHitTesting(false)
+            .overlay(alignment: .bottomLeading) {
+                Label("事件位置", systemImage: "location.fill")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(8)
+            }
+        } else {
             EmptyView()
         }
     }
+
+    private static func region(latitude: Double, longitude: Double) -> MKCoordinateRegion {
+        let coordinate = NinebotCoordinateTransform.mapKitCoordinate(latitude: latitude, longitude: longitude)
+        return MKCoordinateRegion(center: coordinate, span: MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012))
+    }
 }
 
-private struct LoginAgreementRow: View {
-    @Binding var isAccepted: Bool
+private struct EventValuePill: View {
+    var title: String
+    var value: String
+    var systemImage: String
 
     var body: some View {
-        Button {
-            isAccepted.toggle()
-        } label: {
-            HStack(alignment: .center, spacing: 9) {
-                Image(systemName: isAccepted ? "checkmark.circle.fill" : "circle")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(isAccepted ? Color.loginAccent : Color.loginBorder)
-
-                Text("我已阅读并同意《用户协议》和《隐私政策》")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.loginMuted)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Spacer(minLength: 0)
+        HStack(spacing: 6) {
+            Image(systemName: systemImage)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(value)
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
-            .contentShape(Rectangle())
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
+        .padding(8)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 }
 
-private struct LoginToast: View {
-    var message: String
-
+private struct NinebotBuiltInConnectionRow: View {
     var body: some View {
-        Text(message)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(Color.loginInk.opacity(0.92))
-            .clipShape(Capsule())
-            .shadow(color: Color.black.opacity(0.14), radius: 12, x: 0, y: 6)
+        HStack(spacing: 12) {
+            Image(systemName: "checkmark.shield.fill")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.green)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("九号云接口已内置")
+                    .font(.subheadline.weight(.semibold))
+                Text("九号云端由服务器统一管理。若服务器开启 Bearer 保护，请在“设备通知”填写服务保护 Token。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
-}
-
-private extension Color {
-    static let loginInk = Color(red: 0.09, green: 0.11, blue: 0.16)
-    static let loginMuted = Color(red: 0.48, green: 0.51, blue: 0.58)
-    static let loginAccent = Color(red: 0.13, green: 0.40, blue: 0.86)
-    static let loginDisabled = Color(red: 0.72, green: 0.74, blue: 0.79)
-    static let loginSoftControl = Color(red: 0.91, green: 0.93, blue: 0.96)
-    static let loginCard = Color.white.opacity(0.96)
-    static let loginField = Color(red: 0.975, green: 0.98, blue: 0.99)
-    static let loginBorder = Color(red: 0.84, green: 0.86, blue: 0.90)
 }
 
 private struct SettingsProfileCard: View {
     var snapshot: NinebotVehicleSnapshot?
     var accountText: String
+    var dataSourceMode: NinebotDataSourceMode
     var vehicleCount: Int
 
     var body: some View {
@@ -772,9 +699,9 @@ private struct SettingsProfileCard: View {
     private var subtitle: String {
         let vehicleName = snapshot?.vehicle.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !vehicleName.isEmpty {
-            return vehicleName
+            return "\(dataSourceMode.shortTitle) · \(vehicleName)"
         }
-        return "NinePlus"
+        return dataSourceMode.title
     }
 
     private var avatarURLString: String? {
@@ -849,6 +776,100 @@ private struct ProfileAvatar: View {
         let value = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let first = value.first else { return "N" }
         return String(first)
+    }
+}
+
+private struct SettingsOverviewCard: View {
+    var hasConfiguration: Bool
+    var dataSourceMode: NinebotDataSourceMode
+    var vehicleCount: Int
+    var baseURLString: String
+    var accountCount: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(statusColor.opacity(0.14))
+                    Image(systemName: hasConfiguration ? dataSourceMode.systemImage : "link.badge.plus")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(statusColor)
+                }
+                .frame(width: 44, height: 44)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(dataSourceMode.title)
+                        .font(.headline)
+                    Text(summaryText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack(spacing: 10) {
+                SettingsInfoPill(title: "车辆", value: "\(vehicleCount)", systemImage: "bolt.car.fill")
+                SettingsInfoPill(title: dataSourceMode == .platform ? "归档" : "账号", value: dataSourceMode == .platform ? "开启" : "\(accountCount)", systemImage: dataSourceMode == .platform ? "externaldrive.fill" : "person.fill")
+                SettingsInfoPill(title: "快捷指令", value: "7 个", systemImage: "sparkles")
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var statusColor: Color {
+        return hasConfiguration ? .green : .orange
+    }
+
+    private var summaryText: String {
+        hasConfiguration ? cleanBaseURL : (dataSourceMode == .platform ? "填写 NinePlus Platform 地址后读取服务器数据" : "填写 ninecli serve 地址后直接读取代理")
+    }
+
+    private var cleanBaseURL: String {
+        let value = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? "\(dataSourceMode.shortTitle)地址为空" : value
+    }
+}
+
+private struct ProxySummaryRow: View {
+    var hasConfiguration: Bool
+    var dataSourceMode: NinebotDataSourceMode
+    var baseURLString: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: hasConfiguration ? dataSourceMode.systemImage : "link.badge.plus")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(hasConfiguration ? Color.green : Color.orange)
+                .frame(width: 28)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(hasConfiguration ? "\(dataSourceMode.shortTitle)已配置" : "未配置\(dataSourceMode.shortTitle)")
+                    .font(.subheadline.weight(.semibold))
+                Text(cleanBaseURL)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 8)
+
+            Text(hasConfiguration ? "可用" : "待连接")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(hasConfiguration ? .green : .orange)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background((hasConfiguration ? Color.green : Color.orange).opacity(0.12))
+                .clipShape(Capsule())
+        }
+    }
+
+    private var cleanBaseURL: String {
+        let value = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? "未填写\(dataSourceMode.shortTitle)地址" : value
     }
 }
 
@@ -971,18 +992,6 @@ private struct NinebotDiagnosticsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 DiagnosticsHeroCard(diagnostics: diagnostics)
 
-                Toggle(isOn: capturePrivacyProtectionBinding) {
-                    SettingsNavigationRow(
-                        title: "截图录屏保护",
-                        subtitle: "隐藏首页地址、车辆位置地图和地址",
-                        systemImage: "eye.slash.fill",
-                        tint: .blue
-                    )
-                }
-                .tint(.blue)
-                .padding(16)
-                .ninePlusCard(cornerRadius: 24)
-
                 DiagnosticsEventCard(title: "App / 快捷指令", event: diagnostics.lastAppRefreshEvent)
                 DiagnosticsEventCard(title: "桌面小组件", event: diagnostics.lastWidgetRefreshEvent)
 
@@ -1032,13 +1041,6 @@ private struct NinebotDiagnosticsView: View {
         }
         .animation(.easeInOut(duration: 0.18), value: copiedMessage)
     }
-
-    private var capturePrivacyProtectionBinding: Binding<Bool> {
-        Binding(
-            get: { model.capturePrivacyProtectionEnabled },
-            set: { model.setCapturePrivacyProtectionEnabled($0) }
-        )
-    }
 }
 
 private struct DiagnosticsHeroCard: View {
@@ -1061,7 +1063,7 @@ private struct DiagnosticsHeroCard: View {
                         .font(.headline)
                         .foregroundStyle(Color.teslaPrimaryText)
                         .lineLimit(1)
-                    Text(diagnostics.serverText)
+                    Text(diagnostics.proxyText)
                         .font(.caption)
                         .foregroundStyle(Color.teslaSecondaryText)
                         .lineLimit(1)
@@ -1273,56 +1275,31 @@ private struct DiagnosticMetricPill: View {
     }
 }
 
-private struct AccountSummaryRow: View {
-    var accountText: String
-    var loginResult: NinebotLoginResult?
-    var hasAccount: Bool
+private struct SettingsInfoPill: View {
+    var title: String
+    var value: String
+    var systemImage: String
 
     var body: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill((hasAccount ? Color.green : Color.orange).opacity(0.14))
-                Image(systemName: hasAccount ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.plus")
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(hasAccount ? Color.green : Color.orange)
-            }
-            .frame(width: 42, height: 42)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(hasAccount ? "当前九号账号" : "绑定九号账号")
-                    .font(.subheadline.weight(.semibold))
-                Text(summaryText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-
-                if let detailText {
-                    Text(detailText)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 8)
+        VStack(alignment: .center, spacing: 5) {
+            Image(systemName: systemImage)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .multilineTextAlignment(.center)
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
-    }
-
-    private var summaryText: String {
-        if hasAccount {
-            return accountText
-        }
-        return "绑定后自动刷新车辆数据"
-    }
-
-    private var detailText: String? {
-        let areaCode = loginResult?.areaCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let region = loginResult?.region?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let businessUID = loginResult?.businessUID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let parts = [areaCode.isEmpty ? nil : "+\(areaCode)", region.isEmpty ? nil : region, businessUID.isEmpty ? nil : "UID \(businessUID)"]
-            .compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color(.tertiarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
 

@@ -2,24 +2,23 @@ import Foundation
 
 struct NinebotSharedStore {
     private enum Key {
-        static let serverConfiguration = "ninebot.server.configuration"
-        static let legacyConfiguration = "ninebot.proxy.configuration"
+        static let configuration = "ninebot.proxy.configuration"
+        static let dataSourceMode = "ninebot.data.source.mode"
         static let resolvedAddresses = "ninebot.resolved.addresses"
         static let loginResult = "ninebot.login.result"
+        static let portalLoginResult = "nineplus.portal.login.result"
         static let dashboard = "ninebot.dashboard.snapshot"
         static let lastError = "ninebot.last.error"
         static let lastAppRefreshEvent = "ninebot.last.app.refresh.event"
         static let lastWidgetRefreshEvent = "ninebot.last.widget.refresh.event"
         static let historyPrefix = "ninebot.vehicle.history."
-        static let interfaceRidePrefix = "ninebot.vehicle.interface.rides."
+        static let chargingSessionsPrefix = "ninebot.vehicle.charging.sessions."
+        static let interfaceRidePrefix = "ninebot.vehicle.interface.rides.v2."
+        static let travelMonthSyncPrefix = "ninebot.vehicle.travel.month.sync.v4."
         static let vehicleImagePrefix = "ninebot.vehicle.image."
         static let recordedRides = "ninebot.recorded.rides"
+        static let vehicleEvents = "ninebot.vehicle.events"
         static let pushDeviceToken = "ninebot.push.device.token"
-        static let capturePrivacyProtectionEnabled = "ninebot.capture.privacy.protection.enabled"
-        static let pendingAppRoute = "ninebot.pending.app.route"
-        static let chargingLiveActivityPushToStartToken = "ninebot.charging.live.activity.push.to.start.token"
-        static let chargingLiveActivityPushTokenPrefix = "ninebot.charging.live.activity.push.token."
-        static let chargingLiveActivityPushTokenRecords = "ninebot.charging.live.activity.push.token.records"
     }
 
     private let defaults: UserDefaults
@@ -32,23 +31,30 @@ struct NinebotSharedStore {
         self.decoder = JSONDecoder()
     }
 
-    func loadConfiguration() -> NinebotServerConfiguration? {
-        if let data = defaults.data(forKey: Key.serverConfiguration),
-           let configuration = try? decoder.decode(NinebotServerConfiguration.self, from: data) {
-            return configuration
-        }
-        guard let data = defaults.data(forKey: Key.legacyConfiguration),
-              let configuration = try? decoder.decode(NinebotServerConfiguration.self, from: data) else {
-            return nil
-        }
-        saveConfiguration(configuration)
-        defaults.removeObject(forKey: Key.legacyConfiguration)
-        return configuration
+    func loadConfiguration() -> NinebotProxyConfiguration? {
+        guard let data = defaults.data(forKey: Key.configuration) else { return nil }
+        return try? decoder.decode(NinebotProxyConfiguration.self, from: data)
     }
 
-    func saveConfiguration(_ configuration: NinebotServerConfiguration) {
+    func saveConfiguration(_ configuration: NinebotProxyConfiguration) {
         guard let data = try? encoder.encode(configuration) else { return }
-        defaults.set(data, forKey: Key.serverConfiguration)
+        defaults.set(data, forKey: Key.configuration)
+    }
+
+    func clearConfiguration() {
+        defaults.removeObject(forKey: Key.configuration)
+    }
+
+    func loadDataSourceMode() -> NinebotDataSourceMode {
+        guard let rawValue = defaults.string(forKey: Key.dataSourceMode),
+              let mode = NinebotDataSourceMode(rawValue: rawValue) else {
+            return .platform
+        }
+        return mode
+    }
+
+    func saveDataSourceMode(_ mode: NinebotDataSourceMode) {
+        defaults.set(mode.rawValue, forKey: Key.dataSourceMode)
     }
 
     func loadPushDeviceToken() -> String? {
@@ -58,109 +64,6 @@ struct NinebotSharedStore {
 
     func savePushDeviceToken(_ token: String) {
         defaults.set(token, forKey: Key.pushDeviceToken)
-    }
-
-    func loadCapturePrivacyProtectionEnabled() -> Bool {
-        defaults.bool(forKey: Key.capturePrivacyProtectionEnabled)
-    }
-
-    func saveCapturePrivacyProtectionEnabled(_ isEnabled: Bool) {
-        defaults.set(isEnabled, forKey: Key.capturePrivacyProtectionEnabled)
-    }
-
-    func savePendingAppRoute(_ route: NinebotPendingAppRoute) {
-        defaults.set(route.rawValue, forKey: Key.pendingAppRoute)
-    }
-
-    func consumePendingAppRoute() -> NinebotPendingAppRoute? {
-        guard let rawValue = defaults.string(forKey: Key.pendingAppRoute),
-              let route = NinebotPendingAppRoute(rawValue: rawValue) else {
-            return nil
-        }
-        defaults.removeObject(forKey: Key.pendingAppRoute)
-        return route
-    }
-
-    func loadChargingLiveActivityPushToStartToken() -> String? {
-        let token = defaults.string(forKey: Key.chargingLiveActivityPushToStartToken)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return token.isEmpty ? nil : token
-    }
-
-    func saveChargingLiveActivityPushToStartToken(_ token: String) {
-        defaults.set(token, forKey: Key.chargingLiveActivityPushToStartToken)
-    }
-
-    func loadChargingLiveActivityPushToken(activityID: String) -> String? {
-        let token = defaults.string(forKey: chargingLiveActivityPushTokenKey(activityID: activityID))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return token.isEmpty ? nil : token
-    }
-
-    func saveChargingLiveActivityPushToken(_ token: String, activityID: String, vehicleSN: String? = nil) {
-        defaults.set(token, forKey: chargingLiveActivityPushTokenKey(activityID: activityID))
-        var records = loadChargingLiveActivityPushTokenRecords()
-        let cleanedSN = cleanedVehicleSN(vehicleSN) ?? records.first(where: { $0.activityID == activityID })?.vehicleSN
-        let record = NinebotLiveActivityPushTokenRecord(
-            activityID: activityID,
-            token: token,
-            vehicleSN: cleanedSN,
-            updatedAt: Date()
-        )
-
-        records.removeAll { existing in
-            if existing.activityID == activityID {
-                return true
-            }
-            if let cleanedSN, existing.vehicleSN == cleanedSN {
-                defaults.removeObject(forKey: chargingLiveActivityPushTokenKey(activityID: existing.activityID))
-                return true
-            }
-            return false
-        }
-
-        if cleanedSN == nil {
-            records.removeAll { existing in
-                let shouldReplace = existing.vehicleSN == nil
-                if shouldReplace {
-                    defaults.removeObject(forKey: chargingLiveActivityPushTokenKey(activityID: existing.activityID))
-                }
-                return shouldReplace
-            }
-        }
-
-        records.append(record)
-        saveChargingLiveActivityPushTokenRecords(records)
-    }
-
-    func removeChargingLiveActivityPushToken(activityID: String) {
-        defaults.removeObject(forKey: chargingLiveActivityPushTokenKey(activityID: activityID))
-        let records = loadChargingLiveActivityPushTokenRecords().filter { $0.activityID != activityID }
-        saveChargingLiveActivityPushTokenRecords(records)
-    }
-
-    func removeAllChargingLiveActivityPushTokens() {
-        for record in loadChargingLiveActivityPushTokenRecords() {
-            defaults.removeObject(forKey: chargingLiveActivityPushTokenKey(activityID: record.activityID))
-        }
-        defaults.removeObject(forKey: Key.chargingLiveActivityPushTokenRecords)
-    }
-
-    func pruneChargingLiveActivityPushTokens(activeActivityIDs: Set<String>) {
-        let records = loadChargingLiveActivityPushTokenRecords().filter { record in
-            let isActive = activeActivityIDs.contains(record.activityID)
-            if !isActive {
-                defaults.removeObject(forKey: chargingLiveActivityPushTokenKey(activityID: record.activityID))
-            }
-            return isActive
-        }
-        saveChargingLiveActivityPushTokenRecords(records)
-    }
-
-    func loadChargingLiveActivityPushTokenRecords() -> [NinebotLiveActivityPushTokenRecord] {
-        guard let data = defaults.data(forKey: Key.chargingLiveActivityPushTokenRecords),
-              let records = try? decoder.decode([NinebotLiveActivityPushTokenRecord].self, from: data) else {
-            return []
-        }
-        return records
     }
 
     func loadResolvedAddresses() -> [String: NinebotResolvedAddress] {
@@ -190,6 +93,20 @@ struct NinebotSharedStore {
         defaults.removeObject(forKey: Key.loginResult)
     }
 
+    func loadPortalLoginResult() -> NinePlusPortalLoginResult? {
+        guard let data = defaults.data(forKey: Key.portalLoginResult) else { return nil }
+        return try? decoder.decode(NinePlusPortalLoginResult.self, from: data)
+    }
+
+    func savePortalLoginResult(_ result: NinePlusPortalLoginResult) {
+        guard let data = try? encoder.encode(result) else { return }
+        defaults.set(data, forKey: Key.portalLoginResult)
+    }
+
+    func clearPortalLoginResult() {
+        defaults.removeObject(forKey: Key.portalLoginResult)
+    }
+
     func loadDashboard() -> NinebotDashboard? {
         guard let data = defaults.data(forKey: Key.dashboard) else { return nil }
         return try? decoder.decode(NinebotDashboard.self, from: data)
@@ -197,7 +114,13 @@ struct NinebotSharedStore {
 
     @discardableResult
     func saveDashboard(_ dashboard: NinebotDashboard) -> NinebotDashboard {
-        let archivedDashboard = dashboardWithArchivedInterfaceRides(dashboard)
+        // A fast dashboard refresh intentionally loads only the current month.
+        // Preserve a previously known odometer value when the live status or
+        // current-month endpoint does not return it, instead of replacing it
+        // with "-- km" on the home screen.
+        let dashboardWithCachedVehicles = preservingCachedVehicles(in: dashboard)
+        let dashboardWithPreservedDetails = preservingKnownHomeDetails(in: dashboardWithCachedVehicles)
+        let archivedDashboard = dashboardWithArchivedInterfaceRides(dashboardWithPreservedDetails)
         guard let data = try? encoder.encode(archivedDashboard) else { return archivedDashboard }
         defaults.set(data, forKey: Key.dashboard)
         defaults.removeObject(forKey: Key.lastError)
@@ -211,6 +134,30 @@ struct NinebotSharedStore {
             return []
         }
         return points.sorted { $0.date < $1.date }
+    }
+
+    func loadVehicleEvents() -> [NinebotVehicleEvent] {
+        guard let data = defaults.data(forKey: Key.vehicleEvents),
+              let events = try? decoder.decode([NinebotVehicleEvent].self, from: data) else {
+            return []
+        }
+
+        // v5 no longer treats an unlocked vehicle as an alarm. Remove records
+        // written by older builds as well, so historical cache cannot bring
+        // the deprecated “车辆当前未锁车” item back into notification cards.
+        let filtered = events.filter { event in
+            !(event.type == .alarm && event.detail.contains("车辆当前未锁车"))
+        }
+        if filtered.count != events.count {
+            saveVehicleEvents(filtered)
+        }
+        return filtered.sorted { $0.occurredAt > $1.occurredAt }
+    }
+
+    func saveVehicleEvents(_ events: [NinebotVehicleEvent]) {
+        let limited = Array(events.sorted { $0.occurredAt > $1.occurredAt }.prefix(200))
+        guard let data = try? encoder.encode(limited) else { return }
+        defaults.set(data, forKey: Key.vehicleEvents)
     }
 
     func loadRecordedRides() -> [NinebotRecordedRide] {
@@ -266,6 +213,24 @@ struct NinebotSharedStore {
         saveRefreshEvent(event, key: Key.lastWidgetRefreshEvent)
     }
 
+    func loadChargingSessions(sn: String) -> [ChargingSession] {
+        guard let data = defaults.data(forKey: chargingSessionsKey(sn: sn)),
+              let sessions = try? decoder.decode([ChargingSession].self, from: data) else { return [] }
+        return sessions.sorted { $0.startedAt > $1.startedAt }
+    }
+
+    func upsertChargingSession(_ session: ChargingSession) {
+        var sessions = loadChargingSessions(sn: session.vehicleSN)
+        if let index = sessions.firstIndex(where: { $0.id == session.id }) {
+            sessions[index] = session
+        } else {
+            sessions.insert(session, at: 0)
+        }
+        let limited = Array(sessions.sorted { $0.startedAt > $1.startedAt }.prefix(20))
+        guard let data = try? encoder.encode(limited) else { return }
+        defaults.set(data, forKey: chargingSessionsKey(sn: session.vehicleSN))
+    }
+
     func historyCount(sn: String) -> Int {
         loadHistory(sn: sn).count
     }
@@ -274,13 +239,35 @@ struct NinebotSharedStore {
         loadInterfaceRideRecords(sn: sn).count
     }
 
-    func upsertInterfaceRideRecords(_ records: [NinebotRideRecord], sn: String) {
-        guard !records.isEmpty else { return }
+    /// Merges a cloud page into the durable archive and returns the exact
+    /// normalized records that were persisted. Returning the result lets the
+    /// app refresh its in-memory Records cache without immediately decoding
+    /// the same UserDefaults JSON a second time on the main actor.
+    @discardableResult
+    func upsertInterfaceRideRecords(_ records: [NinebotRideRecord], sn: String) -> [NinebotRideRecord] {
+        guard !records.isEmpty else { return loadInterfaceRideRecords(sn: sn) }
         let mergedRecords = mergeInterfaceRideRecords(
             incoming: records,
             stored: loadInterfaceRideRecords(sn: sn)
         )
-        saveInterfaceRideRecords(mergedRecords, sn: sn)
+        return saveInterfaceRideRecords(mergedRecords, sn: sn)
+    }
+
+    /// Returns the complete local archive for one vehicle. Historical months are
+    /// intentionally kept separate from the lightweight live-dashboard payload.
+    func interfaceRideRecords(sn: String) -> [NinebotRideRecord] {
+        loadInterfaceRideRecords(sn: sn)
+    }
+
+    /// A successful empty response is still a completed sync. Persisting that
+    /// fact prevents every view reconstruction from repeatedly requesting a
+    /// month that genuinely contains no rides.
+    func travelMonthLastSyncedAt(sn: String, month: String) -> Date? {
+        defaults.object(forKey: travelMonthSyncKey(sn: sn, month: month)) as? Date
+    }
+
+    func markTravelMonthSynced(sn: String, month: String, at date: Date = Date()) {
+        defaults.set(date, forKey: travelMonthSyncKey(sn: sn, month: month))
     }
 
     func recordedRideCount() -> Int {
@@ -327,6 +314,61 @@ struct NinebotSharedStore {
         defaults.set(data, forKey: key)
     }
 
+    private func preservingCachedVehicles(in dashboard: NinebotDashboard) -> NinebotDashboard {
+        // A proxy restart or an eventually-consistent account endpoint can
+        // briefly answer with an empty vehicles array. Keep the last verified
+        // dashboard on disk until a non-empty live answer replaces it.
+        guard dashboard.vehicles.isEmpty,
+              let previous = loadDashboard(),
+              !previous.vehicles.isEmpty else {
+            return dashboard
+        }
+        return previous
+    }
+
+    /// The fast aggregate intentionally omits the current-month travel and
+    /// full BMS payload. Keep the last verified values while those two reads
+    /// refresh in parallel, rather than briefly replacing real values with
+    /// placeholders every time the app becomes active.
+    private func preservingKnownHomeDetails(in dashboard: NinebotDashboard) -> NinebotDashboard {
+        guard let previous = loadDashboard() else { return dashboard }
+
+        var merged = dashboard
+        for index in merged.vehicles.indices {
+            let sn = merged.vehicles[index].vehicle.sn
+            guard let previousSnapshot = previous.vehicles.first(where: { $0.vehicle.sn == sn }) else {
+                continue
+            }
+
+            var state = merged.vehicles[index].state
+            let cached = previousSnapshot.state
+
+            // Status values from the fresh aggregate always win. These fields
+            // are only filled from disk when that lean response omits them.
+            state.totalMileage = state.totalMileage ?? cached.totalMileage
+            state.monthMileage = state.monthMileage ?? cached.monthMileage
+            state.monthEnergy = state.monthEnergy ?? cached.monthEnergy
+            state.monthUsedElectricity = state.monthUsedElectricity ?? cached.monthUsedElectricity
+            state.lastMileage = state.lastMileage ?? cached.lastMileage
+            state.lastEnergy = state.lastEnergy ?? cached.lastEnergy
+            state.lastUsedElectricity = state.lastUsedElectricity ?? cached.lastUsedElectricity
+            state.rideRecords = state.rideRecords ?? cached.rideRecords
+            state.dailyMileageRecords = state.dailyMileageRecords ?? cached.dailyMileageRecords
+            state.rawTravel = state.rawTravel ?? cached.rawTravel
+
+            state.battery = state.battery ?? cached.battery
+            state.batteryVoltage = state.batteryVoltage ?? cached.batteryVoltage
+            state.batteryTemperature = state.batteryTemperature ?? cached.batteryTemperature
+            state.batteryCycleCount = state.batteryCycleCount ?? cached.batteryCycleCount
+            state.chargingPower = state.chargingPower ?? cached.chargingPower
+            state.remainingChargeTime = state.remainingChargeTime ?? cached.remainingChargeTime
+            state.rawBattery = state.rawBattery ?? cached.rawBattery
+
+            merged.vehicles[index].state = state
+        }
+        return merged
+    }
+
     private func saveHistorySnapshots(for dashboard: NinebotDashboard) {
         for snapshot in dashboard.vehicles {
             let point = NinebotVehicleHistoryPoint(sn: snapshot.vehicle.sn, state: snapshot.state)
@@ -334,8 +376,11 @@ struct NinebotSharedStore {
             guard shouldAppend(point, after: points.last) else { continue }
 
             points.append(point)
-            if points.count > 240 {
-                points.removeFirst(points.count - 240)
+            if points.count > 2400 {
+                // Keep roughly one week of one-minute charging snapshots.
+                // Older builds kept only 240 points, which made the weekly
+                // charging view disappear after a short period.
+                points.removeFirst(points.count - 2400)
             }
 
             guard let data = try? encoder.encode(points) else { continue }
@@ -376,10 +421,12 @@ struct NinebotSharedStore {
         return sortedInterfaceRideRecords(deduplicatedInterfaceRideRecords(records))
     }
 
-    private func saveInterfaceRideRecords(_ records: [NinebotRideRecord], sn: String) {
+    @discardableResult
+    private func saveInterfaceRideRecords(_ records: [NinebotRideRecord], sn: String) -> [NinebotRideRecord] {
         let limited = Array(sortedInterfaceRideRecords(deduplicatedInterfaceRideRecords(records)).prefix(500))
-        guard let data = try? encoder.encode(limited) else { return }
+        guard let data = try? encoder.encode(limited) else { return limited }
         defaults.set(data, forKey: interfaceRideKey(sn: sn))
+        return limited
     }
 
     private func mergeInterfaceRideRecords(
@@ -430,21 +477,20 @@ struct NinebotSharedStore {
     ) -> Bool {
         guard let last else { return true }
 
-        let hasSameValues = last.battery == point.battery
-            && last.endurance == point.endurance
-            && last.totalMileage == point.totalMileage
-            && last.isCharging == point.isCharging
-            && last.isLocked == point.isLocked
-            && last.isPoweredOn == point.isPoweredOn
-
-        if abs(point.date.timeIntervalSince(last.date)) < 60, hasSameValues {
+        // The app polls every few seconds while charging. Keep a 10-second
+        // charging sample cadence, while retaining charge-state transitions.
+        // This gives the chart enough detail without unbounded growth.
+        if point.isCharging != last.isCharging {
+            return true
+        }
+        let minimumInterval: TimeInterval = point.isCharging == true ? 10 : 60
+        if point.date.timeIntervalSince(last.date) < minimumInterval {
             return false
         }
 
-        if point.date.timeIntervalSince(last.date) < 300, hasSameValues {
-            return false
-        }
-
+        // A reversed timestamp or a duplicate timestamp must never corrupt the
+        // time axis. The merge path below handles an occasional correction.
+        guard point.date >= last.date else { return false }
         return true
     }
 
@@ -452,27 +498,20 @@ struct NinebotSharedStore {
         "\(Key.historyPrefix)\(sn)"
     }
 
+    private func chargingSessionsKey(sn: String) -> String {
+        "\(Key.chargingSessionsPrefix)\(sn)"
+    }
+
     private func interfaceRideKey(sn: String) -> String {
         "\(Key.interfaceRidePrefix)\(sn)"
     }
 
+    private func travelMonthSyncKey(sn: String, month: String) -> String {
+        "\(Key.travelMonthSyncPrefix)\(sn).\(month)"
+    }
+
     private func vehicleImageFallbackKey(sn: String) -> String {
         "\(Key.vehicleImagePrefix)\(sn)"
-    }
-
-    private func chargingLiveActivityPushTokenKey(activityID: String) -> String {
-        "\(Key.chargingLiveActivityPushTokenPrefix)\(activityID)"
-    }
-
-    private func saveChargingLiveActivityPushTokenRecords(_ records: [NinebotLiveActivityPushTokenRecord]) {
-        let recentRecords = Array(records.sorted { $0.updatedAt > $1.updatedAt }.prefix(12))
-        guard let data = try? encoder.encode(recentRecords) else { return }
-        defaults.set(data, forKey: Key.chargingLiveActivityPushTokenRecords)
-    }
-
-    private func cleanedVehicleSN(_ value: String?) -> String? {
-        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? nil : trimmed
     }
 
     private func vehicleImageCacheURL(sn: String) -> URL? {

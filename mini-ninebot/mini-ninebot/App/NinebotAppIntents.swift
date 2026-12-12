@@ -97,32 +97,6 @@ struct NinebotEngineStopIntent: AppIntent {
     }
 }
 
-struct NinebotOpenRecordingIntent: AppIntent {
-    static var title: LocalizedStringResource = "打开九号记录"
-    static var description = IntentDescription("打开 NineBot+ 的记录页面，准备开始记录 GPS 速度、加速 G 值和轨迹。")
-    static var openAppWhenRun = true
-
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        await MainActor.run {
-            NinebotSharedStore().savePendingAppRoute(.recording)
-        }
-        return .result(dialog: "已打开记录页面")
-    }
-}
-
-struct NinebotOpenTripsIntent: AppIntent {
-    static var title: LocalizedStringResource = "打开九号行程"
-    static var description = IntentDescription("打开 NineBot+ 的行程页面查看接口行程、趋势和详情。")
-    static var openAppWhenRun = true
-
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        await MainActor.run {
-            NinebotSharedStore().savePendingAppRoute(.trips)
-        }
-        return .result(dialog: "已打开行程页面")
-    }
-}
-
 struct NinebotAppShortcutsProvider: AppShortcutsProvider {
     static var shortcutTileColor: ShortcutTileColor = .lime
 
@@ -227,33 +201,6 @@ struct NinebotAppShortcutsProvider: AppShortcutsProvider {
             shortTitle: "熄火",
             systemImageName: "lock.fill"
         )
-
-        AppShortcut(
-            intent: NinebotOpenRecordingIntent(),
-            phrases: [
-                "\(.applicationName)开始记录",
-                "用\(.applicationName)开始记录",
-                "在\(.applicationName)开始骑行记录",
-                "\(.applicationName)打开记录",
-                "\(.applicationName)记录骑行",
-                "打开\(.applicationName)记录"
-            ],
-            shortTitle: "开始记录",
-            systemImageName: "gauge.with.dots.needle.67percent"
-        )
-
-        AppShortcut(
-            intent: NinebotOpenTripsIntent(),
-            phrases: [
-                "\(.applicationName)打开行程",
-                "用\(.applicationName)查看行程",
-                "在\(.applicationName)查看行程",
-                "\(.applicationName)行程记录",
-                "\(.applicationName)查看趋势"
-            ],
-            shortTitle: "行程",
-            systemImageName: "road.lanes"
-        )
     }
 }
 
@@ -266,7 +213,7 @@ private enum NinebotShortcutRunner {
             let client = try client(from: store)
             let cached = store.loadDashboard()
             let dashboard = try await client.fetchDashboard(selectedSN: cached?.selectedSN)
-            let archivedDashboard = saveDashboardAndSync(dashboard, store: store)
+            let archivedDashboard = store.saveDashboard(dashboard)
             recordShortcutEvent(store: store, startedAt: startedAt, operation: "刷新车况", success: true, message: archivedDashboard.primaryVehicle?.vehicle.name)
             WidgetCenter.shared.reloadAllTimelines()
             return archivedDashboard.primaryVehicle?.vehicle.name ?? "九号"
@@ -343,7 +290,7 @@ private enum NinebotShortcutRunner {
             }
 
             let refreshed = try await client.fetchDashboard(selectedSN: vehicle.sn)
-            _ = saveDashboardAndSync(refreshed, store: store)
+            store.saveDashboard(refreshed)
             recordShortcutEvent(store: store, startedAt: startedAt, operation: action.title, success: true, message: vehicle.name)
             WidgetCenter.shared.reloadAllTimelines()
             return vehicle.name
@@ -353,24 +300,24 @@ private enum NinebotShortcutRunner {
         }
     }
 
-    private static func client(from store: NinebotSharedStore) throws -> NinebotServerClient {
-        let configuration = store.loadConfiguration() ?? NinebotServerConfiguration(baseURLString: "", bearerToken: "")
+    private static func client(from store: NinebotSharedStore) throws -> NinebotProxyClient {
+        let configuration = store.loadConfiguration() ?? NinebotProxyConfiguration(baseURLString: "", bearerToken: "")
         guard configuration.isUsable else {
             throw NinebotShortcutError.missingConfiguration
         }
-        return NinebotServerClient(configuration: configuration)
+        return NinebotProxyClient(configuration: configuration)
     }
 
     private static func dashboardForOperation(
         store: NinebotSharedStore,
-        client: NinebotServerClient
+        client: NinebotProxyClient
     ) async throws -> NinebotDashboard {
         if let cached = store.loadDashboard(), cached.primaryVehicle != nil {
             return cached
         }
 
         let dashboard = try await client.fetchDashboard(selectedSN: nil)
-        let archivedDashboard = saveDashboardAndSync(dashboard, store: store)
+        let archivedDashboard = store.saveDashboard(dashboard)
         guard archivedDashboard.primaryVehicle != nil else {
             throw NinebotShortcutError.missingVehicle
         }
@@ -386,13 +333,7 @@ private enum NinebotShortcutRunner {
         }
         let cached = store.loadDashboard()
         let dashboard = try await client.fetchDashboard(selectedSN: cached?.selectedSN)
-        return saveDashboardAndSync(dashboard, store: store)
-    }
-
-    private static func saveDashboardAndSync(_ dashboard: NinebotDashboard, store: NinebotSharedStore) -> NinebotDashboard {
-        let archivedDashboard = store.saveDashboard(dashboard)
-        NinebotChargingLiveActivityManager.sync(with: archivedDashboard)
-        return archivedDashboard
+        return store.saveDashboard(dashboard)
     }
 
     private static func recordShortcutEvent(

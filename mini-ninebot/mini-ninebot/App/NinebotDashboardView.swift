@@ -15,7 +15,6 @@ struct NinebotDashboardView: View {
     @State private var didTriggerPullRefresh = false
     @State private var isTrackingPullGesture = false
     @State private var pullGestureStartedAtTop = false
-    @State private var isScreenCaptured = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -24,24 +23,42 @@ struct NinebotDashboardView: View {
                     .ignoresSafeArea()
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if model.dashboard.primaryVehicle?.state.isCharging != true {
+                            A1DashboardHeader(
+                                accountTitle: model.currentAccountDisplay,
+                                connectionTitle: model.dataSourceStatusTitle,
+                                isLoading: model.isLoading
+                            )
+                            .padding(.horizontal, 16)
+                        }
+
                         if let primary = model.dashboard.primaryVehicle {
                             let activeAction = activeVehicleAction(for: primary.vehicle.sn)
 
-                            VehicleControlHero(
-                                snapshot: primary,
-                                canSwitchVehicle: model.hasVehicles,
-                                resolvedAddress: model.resolvedAddressText(for: primary),
-                                showsUpdateTime: !model.isAddressGeocodingEnabled,
-                                isCapturePrivacyEnabled: isCapturePrivacyEnabled,
-                                isCapturePrivacyObscured: isCapturePrivacyObscured,
-                                isLoading: model.isLoading,
-                                onRingBell: {
-                                    performVehicleAction(.bell, sn: primary.vehicle.sn)
+                            // Charging is a state of the normal vehicle card, not a second
+                            // oversized dashboard. This keeps the charging layout the same
+                            // height and control hierarchy as the parked layout.
+                            A1GlassSurface(cornerRadius: 30, padding: 0) {
+                                VehicleControlHero(
+                                    snapshot: primary,
+                                    canSwitchVehicle: model.hasVehicles,
+                                    resolvedAddress: model.resolvedAddressText(for: primary),
+                                    dashboardUpdatedAt: model.dashboard.updatedAt,
+                                    isRefreshing: model.isLoading || model.isRefreshingDashboard,
+                                    isLoading: model.isLoading,
+                                    onRingBell: {
+                                        performVehicleAction(.bell, sn: primary.vehicle.sn)
+                                    }
+                                ) {
+                                    isShowingVehiclePicker = true
                                 }
-                            ) {
-                                isShowingVehiclePicker = true
                             }
+                            .padding(.horizontal, 16)
+
+                            // These controls and cards remain available while charging, matching the
+                            // normal dashboard layout and preventing the charging state from becoming
+                            // an otherwise unusable blank page.
                             VehicleActionPanel(
                                 snapshot: primary,
                                 isLoading: model.isLoading,
@@ -49,13 +66,11 @@ struct NinebotDashboardView: View {
                             ) { action in
                                 performVehicleAction(action, sn: primary.vehicle.sn)
                             }
-                            .padding(.top, primary.state.isCharging == true && !primary.state.isFullyCharged ? -8 : 0)
                             VehicleLocationRideSummaryPanel(
                                 snapshot: primary,
+                                history: model.history(for: primary.vehicle.sn),
                                 resolvedAddress: model.resolvedAddressText(for: primary),
                                 isLoading: model.isLoading,
-                                isCapturePrivacyEnabled: isCapturePrivacyEnabled,
-                                isCapturePrivacyObscured: isCapturePrivacyObscured,
                                 onOpenTrips: onOpenTrips,
                                 onRingBell: {
                                     performVehicleAction(.bell, sn: primary.vehicle.sn)
@@ -64,15 +79,25 @@ struct NinebotDashboardView: View {
                                 .padding(.horizontal, 16)
                             NavigationLink {
                                 NinebotBatteryDetailView(
-                                    model: model,
                                     snapshot: primary,
                                     points: model.history(for: primary.vehicle.sn)
                                 )
                             } label: {
-                                VehicleHealthPanel(snapshot: primary)
+                                VehicleHealthPanel(snapshot: primary, points: model.history(for: primary.vehicle.sn))
                             }
                             .buttonStyle(.plain)
                                 .padding(.horizontal, 16)
+
+                            // Keep the card visible even before the first
+                            // charging snapshot arrives. Previously it was
+                            // hidden whenever the server omitted the charging
+                            // flag, making the feature appear to be missing.
+                            ChargingPowerCurveCard(
+                                points: model.history(for: primary.vehicle.sn),
+                                currentPoint: NinebotVehicleHistoryPoint(sn: primary.vehicle.sn, state: primary.state),
+                                currentPower: primary.state.chargingPower
+                            )
+                            .padding(.horizontal, 16)
 
                             NavigationLink {
                                 NinebotVehicleDetailView(model: model, sn: primary.vehicle.sn)
@@ -82,8 +107,12 @@ struct NinebotDashboardView: View {
                             .buttonStyle(.plain)
                             .padding(.horizontal, 16)
                         } else {
-                            EmptyDashboardView(hasConfiguration: model.hasConfiguration)
-                                .padding(.horizontal, 16)
+                            EmptyDashboardView(
+                                hasConfiguration: model.hasConfiguration,
+                                isLoading: model.isLoading,
+                                onRetry: { Task { await model.refreshDashboard() } }
+                            )
+                            .padding(.horizontal, 16)
                         }
 
                         if model.dashboard.vehicles.count > 1 {
@@ -139,7 +168,6 @@ struct NinebotDashboardView: View {
         .animation(.easeInOut(duration: 0.18), value: showsCompactHeader)
         .animation(.easeInOut(duration: 0.18), value: showsRefreshIndicator)
         .onAppear {
-            isScreenCaptured = Self.currentScreenIsCaptured
             if isDashboardRefreshLoading {
                 showPullTimestamp(distance: 84, autoDismiss: false)
             }
@@ -150,9 +178,6 @@ struct NinebotDashboardView: View {
             } else if !isLoading {
                 schedulePullTimestampDismiss()
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
-            isScreenCaptured = Self.currentScreenIsCaptured
         }
         .sheet(isPresented: $isShowingVehiclePicker) {
             VehiclePickerSheet(
@@ -167,21 +192,6 @@ struct NinebotDashboardView: View {
 
     private var showsCompactHeader: Bool {
         scrollOffset > 24
-    }
-
-    private var isCapturePrivacyEnabled: Bool {
-        model.capturePrivacyProtectionEnabled
-    }
-
-    private var isCapturePrivacyObscured: Bool {
-        model.capturePrivacyProtectionEnabled && isScreenCaptured
-    }
-
-    private static var currentScreenIsCaptured: Bool {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        return scenes.first(where: { $0.activationState == .foregroundActive })?.screen.isCaptured
-            ?? scenes.first?.screen.isCaptured
-            ?? false
     }
 
     private func activeVehicleAction(for sn: String) -> NinebotVehicleAction? {
@@ -210,8 +220,16 @@ struct NinebotDashboardView: View {
         isDashboardRefreshLoading ? max(pullDistance, 84) : pullDistance
     }
 
+    @ViewBuilder
     private var dashboardBackground: some View {
-        Color.teslaPageBackground
+        // Charging uses the same clean page surface as the parked vehicle.
+        // The charging-pile scene supplies its own static environment, so a
+        // second dashboard-wide gradient would only compete with it.
+        if model.dashboard.primaryVehicle?.state.isCharging == true {
+            Color.teslaPageBackground
+        } else {
+            A1DashboardBackground()
+        }
     }
 
     private var pullRefreshGesture: some Gesture {
@@ -278,68 +296,114 @@ struct NinebotDashboardView: View {
             pullDistance = 0
         }
     }
-
 }
 
-private struct CapturePrivacyProtectionModifier: ViewModifier {
-    var isEnabled: Bool
-    var isObscured: Bool
-    var cornerRadius: CGFloat
-    var message: String?
 
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if isEnabled {
-            ScreenCaptureProtectedView(
-                isEnabled: isEnabled,
-                isObscured: isObscured
-            ) {
-                content
-            } placeholder: {
-                CapturePrivacyPlaceholder(cornerRadius: cornerRadius, message: message)
-            }
-            .animation(.easeInOut(duration: 0.18), value: isObscured)
-        } else {
-            content
-        }
-    }
-}
-
-private struct CapturePrivacyPlaceholder: View {
-    var cornerRadius: CGFloat
-    var message: String?
+private struct A1DashboardBackground: View {
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        if let message {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay {
-                    Label(message, systemImage: "eye.slash.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.teslaPrimaryText)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(.regularMaterial, in: Capsule())
-                }
-        } else {
-            Color.clear
+        ZStack {
+            Color.teslaPageBackground
+
+            LinearGradient(
+                colors: colorScheme == .dark
+                    ? [Color(red: 0.03, green: 0.05, blue: 0.10), Color(red: 0.01, green: 0.02, blue: 0.04)]
+                    : [Color.white.opacity(0.98), Color(red: 0.88, green: 0.92, blue: 0.98)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            Circle()
+                .fill(Color.teslaGreen.opacity(colorScheme == .dark ? 0.12 : 0.08))
+                .frame(width: 260, height: 260)
+                .blur(radius: 48)
+                .offset(x: 150, y: -280)
+
+            Circle()
+                .fill(Color.blue.opacity(colorScheme == .dark ? 0.14 : 0.08))
+                .frame(width: 300, height: 300)
+                .blur(radius: 64)
+                .offset(x: -170, y: 250)
         }
+        .allowsHitTesting(false)
     }
 }
 
-private extension View {
-    func capturePrivacyProtected(
-        isEnabled: Bool,
-        isObscured: Bool,
-        cornerRadius: CGFloat,
-        message: String? = nil
-    ) -> some View {
-        modifier(CapturePrivacyProtectionModifier(
-            isEnabled: isEnabled,
-            isObscured: isObscured,
-            cornerRadius: cornerRadius,
-            message: message
-        ))
+private struct A1GlassSurface<Content: View>: View {
+    var cornerRadius: CGFloat
+    var padding: CGFloat
+    let content: () -> Content
+
+    init(cornerRadius: CGFloat = 24, padding: CGFloat = 16, @ViewBuilder content: @escaping () -> Content) {
+        self.cornerRadius = cornerRadius
+        self.padding = padding
+        self.content = content
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content()
+            .padding(padding)
+            .background(.thinMaterial, in: shape)
+            .overlay {
+                shape
+                    .fill(LinearGradient(
+                        colors: [.white.opacity(0.14), .white.opacity(0.025)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ))
+                    .allowsHitTesting(false)
+            }
+            .clipShape(shape)
+            .overlay {
+                shape.stroke(Color.teslaHairline, lineWidth: 0.8)
+            }
+            .shadow(color: .black.opacity(0.12), radius: 24, x: 0, y: 14)
+    }
+}
+
+private struct A1DashboardHeader: View {
+    var accountTitle: String
+    var connectionTitle: String
+    var isLoading: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("NINEPLUS")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .tracking(2.2)
+                    .foregroundStyle(Color.teslaSecondaryText)
+
+                Text(accountTitle)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(Color.teslaPrimaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(isLoading ? Color.orange : Color.teslaGreen)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: (isLoading ? Color.orange : Color.teslaGreen).opacity(0.65), radius: 6)
+
+                Text(isLoading ? "同步中" : connectionTitle)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.teslaPrimaryText)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay { Capsule().stroke(Color.teslaHairline, lineWidth: 0.8) }
+        }
+        .padding(.top, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("NinePlus，\(accountTitle)，\(isLoading ? "同步中" : connectionTitle)")
     }
 }
 
@@ -406,6 +470,10 @@ private struct NinebotVehicleDetailView: View {
                                 Task { await model.perform(.bell, sn: snapshot.vehicle.sn) }
                             }
                         )
+                        VehicleChargingAnalysisPanel(
+                            snapshot: snapshot,
+                            points: model.history(for: snapshot.vehicle.sn)
+                        )
                         RawPayloadCopyPanel(snapshot: snapshot, copiedMessage: $copiedMessage)
                     }
                     .padding(16)
@@ -453,7 +521,6 @@ private struct NinebotVehicleDetailView: View {
 }
 
 private struct NinebotBatteryDetailView: View {
-    @ObservedObject var model: NinebotViewModel
     var snapshot: NinebotVehicleSnapshot
     var points: [NinebotVehicleHistoryPoint]
 
@@ -461,13 +528,15 @@ private struct NinebotBatteryDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 BatteryDetailHeroCard(snapshot: snapshot)
-                BatteryHistoryTrendCard(points: points)
-                BatteryChemistrySettingsCard(model: model, snapshot: snapshot)
+                BatteryDetailMetricsCard(snapshot: snapshot)
 
-                if snapshot.state.isCharging == true || snapshot.state.isFullyCharged {
-                    BatteryChargingDetailCard(snapshot: snapshot)
+                if snapshot.state.isCharging == true {
+                    BatteryChargingDetailCard(snapshot: snapshot, points: points)
                 }
+                ChargingPowerWeeklyCard(snapshot: snapshot, points: points)
 
+                VehicleChargingAnalysisPanel(snapshot: snapshot, points: points)
+                ElectricityStatisticsCard(snapshot: snapshot, points: points)
             }
             .padding(16)
             .padding(.bottom, 12)
@@ -475,211 +544,6 @@ private struct NinebotBatteryDetailView: View {
         .background(Color.teslaPageBackground.ignoresSafeArea())
         .navigationTitle("电池")
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private struct BatteryChemistrySettingsCard: View {
-    @ObservedObject var model: NinebotViewModel
-    var snapshot: NinebotVehicleSnapshot
-    @State private var selection: NinebotBatteryChemistry
-    @State private var isExpanded: Bool
-    @State private var nominalVoltageInput: String
-    @State private var capacityWhInput: String
-
-    init(model: NinebotViewModel, snapshot: NinebotVehicleSnapshot) {
-        self.model = model
-        self.snapshot = snapshot
-        let chemistry = snapshot.state.serverPrediction?.batteryChemistry
-        let configured = chemistry?.configured ?? .auto
-        _selection = State(initialValue: configured == .auto ? .leadAcid : configured)
-        _isExpanded = State(initialValue: false)
-        _nominalVoltageInput = State(initialValue: Self.inputText(chemistry?.nominalVoltage))
-        _capacityWhInput = State(initialValue: Self.inputText(chemistry?.capacityWh))
-    }
-
-    var body: some View {
-        let chemistry = snapshot.state.serverPrediction?.batteryChemistry
-        VStack(alignment: .leading, spacing: 14) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    isExpanded.toggle()
-                }
-            } label: {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "batteryblock.fill")
-                        .font(.headline)
-                        .foregroundStyle(Color.teslaGreen)
-                        .frame(width: 24)
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("电池类型与规格")
-                            .font(.headline)
-                            .foregroundStyle(Color.teslaPrimaryText)
-                        Text(effectiveStatusText)
-                            .font(.caption)
-                            .foregroundStyle(Color.teslaSecondaryText)
-                    }
-
-                    Spacer()
-
-                    if model.isLoading {
-                        ProgressView()
-                            .tint(Color.teslaGreen)
-                    } else {
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.teslaSecondaryText)
-                            .frame(width: 24, height: 24)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(.plain)
-
-            if isExpanded {
-                Picker("电池类型", selection: $selection) {
-                    ForEach(NinebotBatteryChemistry.allCases) { chemistry in
-                        Text(chemistry.title).tag(chemistry)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .disabled(model.isLoading)
-
-                Text(selection.detail)
-                    .font(.caption)
-                    .foregroundStyle(Color.teslaSecondaryText)
-
-                HStack(spacing: 10) {
-                    BatterySpecificationInput(
-                        title: "标称电压",
-                        placeholder: "例如 72",
-                        unit: "V",
-                        text: $nominalVoltageInput
-                    )
-                    BatterySpecificationInput(
-                        title: "额定容量",
-                        placeholder: "例如 1440",
-                        unit: "Wh",
-                        text: $capacityWhInput
-                    )
-                }
-
-                Text("容量按 Wh 填写，用于行程能耗和充电时间预测")
-                    .font(.caption)
-                    .foregroundStyle(Color.teslaSecondaryText)
-
-                Button {
-                    Task {
-                        await model.updateBatteryChemistry(
-                            sn: snapshot.vehicle.sn,
-                            chemistry: selection,
-                            nominalVoltage: nominalVoltage,
-                            capacityWh: capacityWh
-                        )
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            isExpanded = false
-                        }
-                    }
-                } label: {
-                    Text("保存并收起")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Color.teslaGreen)
-                .disabled(model.isLoading || !hasValidSpecification)
-            }
-        }
-        .padding(16)
-        .background(Color.teslaCardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(Color.teslaHairline, lineWidth: 1)
-        }
-        .onChange(of: chemistry) { _, value in
-            if let value {
-                selection = value.configured
-                nominalVoltageInput = Self.inputText(value.nominalVoltage)
-                capacityWhInput = Self.inputText(value.capacityWh)
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    isExpanded = false
-                }
-            }
-        }
-    }
-
-    private var effectiveStatusText: String {
-        guard let chemistry = snapshot.state.serverPrediction?.batteryChemistry else {
-            return "本车预设为铅酸，保存后用于两个预测模型"
-        }
-        if chemistry.effective == "unknown", selection != .auto {
-            return "保存后按\(selection.title)计算续航与充电时间"
-        }
-        return "当前生效：\(chemistry.effectiveTitle) · \(chemistry.specificationText)"
-    }
-
-    private var nominalVoltage: Double? {
-        Self.numberValue(nominalVoltageInput)
-    }
-
-    private var capacityWh: Double? {
-        Self.numberValue(capacityWhInput)
-    }
-
-    private var hasValidSpecification: Bool {
-        Self.isWithin(nominalVoltage, minimum: 12, maximum: 200, allowingEmpty: nominalVoltageInput)
-            && Self.isWithin(capacityWh, minimum: 100, maximum: 20_000, allowingEmpty: capacityWhInput)
-    }
-
-    private static func inputText(_ value: Double?) -> String {
-        guard let value else { return "" }
-        return value.rounded() == value ? String(Int(value)) : String(value)
-    }
-
-    private static func numberValue(_ input: String) -> Double? {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : Double(trimmed)
-    }
-
-    private static func isWithin(_ value: Double?, minimum: Double, maximum: Double, allowingEmpty input: String) -> Bool {
-        if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return true
-        }
-        guard let value else { return false }
-        return value >= minimum && value <= maximum
-    }
-}
-
-private struct BatterySpecificationInput: View {
-    var title: String
-    var placeholder: String
-    var unit: String
-    @Binding var text: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(title)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(Color.teslaSecondaryText)
-
-            HStack(spacing: 4) {
-                TextField(placeholder, text: $text)
-                    .font(.subheadline.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(Color.teslaPrimaryText)
-                    .keyboardType(.decimalPad)
-                    .multilineTextAlignment(.trailing)
-                    .lineLimit(1)
-
-                Text(unit)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.teslaSecondaryText)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.teslaControlBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 
@@ -716,9 +580,6 @@ private struct BatteryDetailHeroCard: View {
             HStack(spacing: 10) {
                 BatteryDetailMiniMetric(title: "电压", value: snapshot.state.batteryVoltageText, systemImage: "bolt.batteryblock.fill")
                 BatteryDetailMiniMetric(title: "温度", value: snapshot.state.batteryTemperatureText, systemImage: "thermometer.medium")
-                if isLithiumBattery {
-                    BatteryDetailMiniMetric(title: "循环", value: snapshot.state.batteryCycleCountText, systemImage: "arrow.trianglehead.2.clockwise")
-                }
             }
         }
         .padding(18)
@@ -729,252 +590,209 @@ private struct BatteryDetailHeroCard: View {
                 .stroke(Color.teslaHairline, lineWidth: 1)
         }
     }
+}
 
-    private var isLithiumBattery: Bool {
-        snapshot.state.serverPrediction?.batteryChemistry?.effective == NinebotBatteryChemistry.lithium.rawValue
+private struct BatteryDetailMetricsCard: View {
+    var snapshot: NinebotVehicleSnapshot
+
+    var body: some View {
+        LazyVGrid(
+            columns: [
+                GridItem(.flexible(), spacing: 10),
+                GridItem(.flexible(), spacing: 10)
+            ],
+            spacing: 10
+        ) {
+            BasicInfoTile(title: "电压", value: snapshot.state.batteryVoltageText, systemImage: "bolt.batteryblock.fill")
+            BasicInfoTile(title: "温度", value: snapshot.state.batteryTemperatureText, systemImage: "thermometer.medium")
+            BasicInfoTile(title: "循环次数", value: snapshot.state.batteryCycleCountText, systemImage: "arrow.trianglehead.2.clockwise")
+            BasicInfoTile(title: "储存电量", value: formatKWh(snapshot.state.storedEnergyKWh), systemImage: "bolt.circle.fill")
+            BasicInfoTile(title: "更新时间", value: formatTime(snapshot.state.updatedAt), systemImage: "clock.fill")
+        }
+        .padding(16)
+        .background(Color.teslaCardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.teslaHairline, lineWidth: 1)
+        }
     }
 }
 
-private struct BatteryHistoryTrendCard: View {
+private struct BatteryChargingDetailCard: View {
+    var snapshot: NinebotVehicleSnapshot
     var points: [NinebotVehicleHistoryPoint]
 
-    private let chartHeight: CGFloat = 164
-
-    private var samples: [NinebotVehicleHistoryPoint] {
-        Array(
-            points
-                .filter { $0.battery != nil || $0.totalMileage != nil }
-                .sorted { $0.date < $1.date }
-                .suffix(48)
-        )
+    private var session: NinebotChargingSession {
+        NinebotChargingSession(snapshot: snapshot, points: points)
     }
 
-    private var summary: NinebotVehicleHistorySummary? {
-        NinebotVehicleHistorySummary(points: samples)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("正在充电", systemImage: "bolt.fill")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(Color.teslaGreen)
+                    Text("实时充电状态 · 自动跟随刷新")
+                        .font(.caption)
+                        .foregroundStyle(Color.teslaSecondaryText)
+                }
+                Spacer()
+                Text(snapshot.state.chargingPowerText)
+                    .font(.title3.monospacedDigit().weight(.bold))
+                    .foregroundStyle(Color.teslaPrimaryText)
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                BatteryDetailMiniMetric(title: "充电速度", value: snapshot.state.estimatedChargingSpeedText, systemImage: "bolt.car.fill")
+                BatteryDetailMiniMetric(title: "已充电时长", value: session.durationText, systemImage: "timer")
+                BatteryDetailMiniMetric(title: "开始时间", value: session.startTimeText, systemImage: "clock.fill")
+                BatteryDetailMiniMetric(title: "开始电量", value: session.startBatteryText, systemImage: "battery.25")
+                BatteryDetailMiniMetric(title: "距上次充电", value: session.distanceSinceLastChargeText, systemImage: "road.lanes")
+                BatteryDetailMiniMetric(title: "当前电量", value: snapshot.state.batteryText, systemImage: "battery.100")
+            }
+
+            ChargingPowerCurveCard(points: session.points, currentPower: snapshot.state.chargingPower)
+        }
+        .padding(16)
+        .background(Color.teslaCardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.teslaGreen.opacity(0.28), lineWidth: 1)
+        }
+    }
+}
+
+
+private struct NinebotChargingSession {
+    var points: [NinebotVehicleHistoryPoint]
+    var startPoint: NinebotVehicleHistoryPoint?
+    var previousChargeEndPoint: NinebotVehicleHistoryPoint?
+    var snapshot: NinebotVehicleSnapshot
+    private var hasRecordedStart: Bool
+
+    init(snapshot: NinebotVehicleSnapshot, points: [NinebotVehicleHistoryPoint]) {
+        self.snapshot = snapshot
+        let sorted = points.sorted { $0.date < $1.date }
+        var recordedSession: [NinebotVehicleHistoryPoint] = []
+        for point in sorted.reversed() {
+            if point.isCharging == true {
+                recordedSession.append(point)
+            } else if !recordedSession.isEmpty {
+                break
+            }
+        }
+        recordedSession.sort { $0.date < $1.date }
+        self.hasRecordedStart = !recordedSession.isEmpty
+
+        // Include the just-fetched state immediately, so a live charging power
+        // reading is visible before the next persisted history refresh.
+        var displayPoints = recordedSession
+        let livePoint = NinebotVehicleHistoryPoint(sn: snapshot.vehicle.sn, state: snapshot.state)
+        if displayPoints.last?.id != livePoint.id {
+            displayPoints.append(livePoint)
+        }
+        self.points = displayPoints.sorted { $0.date < $1.date }
+        self.startPoint = recordedSession.first ?? self.points.first
+
+        // The distance requested is from the *end of the previous charge*, not
+        // merely from the last parked snapshot before plugging in.
+        if let first = recordedSession.first,
+           let index = sorted.firstIndex(where: { $0.id == first.id }) {
+            self.previousChargeEndPoint = sorted[..<index].last(where: { $0.isCharging == true })
+        } else {
+            self.previousChargeEndPoint = sorted.last(where: { $0.isCharging == true })
+        }
+    }
+
+    var startDate: Date { startPoint?.date ?? snapshot.state.updatedAt }
+    var startBattery: Int? { startPoint?.battery ?? snapshot.state.battery }
+    var durationText: String {
+        let latestDate = max(points.last?.date ?? snapshot.state.updatedAt, snapshot.state.updatedAt)
+        let minutes = max(latestDate.timeIntervalSince(startDate) / 60, 0)
+        return formatDuration(minutes)
+    }
+    var startTimeText: String { hasRecordedStart ? formatDate(startDate) : "刚刚开始" }
+    var startBatteryText: String { startBattery.map { "\($0)%" } ?? "--" }
+    var distanceSinceLastChargeText: String {
+        guard let current = snapshot.state.totalMileage,
+              let previous = previousChargeEndPoint?.totalMileage,
+              current >= previous else { return "暂无上次充电基准" }
+        return formatDistance(current - previous)
+    }
+}
+
+private struct ChargingPowerWeeklyCard: View {
+    var snapshot: NinebotVehicleSnapshot
+    var points: [NinebotVehicleHistoryPoint]
+
+    private var weeklyPoints: [NinebotVehicleHistoryPoint] {
+        let cutoff = Date().addingTimeInterval(-7 * 24 * 60 * 60)
+        return points
+            .filter { $0.date >= cutoff && $0.isCharging == true && ($0.chargingPower ?? -1) >= 0 }
+            .sorted { $0.date < $1.date }
+    }
+
+    private var dailyRows: [ChargingDaySummary] {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let grouped = Dictionary(grouping: weeklyPoints) { calendar.startOfDay(for: $0.date) }
+        return (0..<7).compactMap { offset in
+            guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
+            let samples = grouped[day, default: []].sorted { $0.date < $1.date }
+            return ChargingDaySummary(
+                day: day,
+                first: samples.first,
+                last: samples.last,
+                peakPower: samples.compactMap(\.chargingPower).max(),
+                sampleCount: samples.count
+            )
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("电量与行程")
-                        .font(.headline)
-                        .foregroundStyle(Color.teslaPrimaryText)
-                    Text("本地车况快照趋势")
+                    Text("最近 7 天充电")
+                        .font(.headline.weight(.semibold))
+                    Text("按日期倒序 · 显示充电时间、电量和峰值功率")
                         .font(.caption)
                         .foregroundStyle(Color.teslaSecondaryText)
                 }
-
-                Spacer(minLength: 12)
-
-                HStack(spacing: 10) {
-                    TrendLegend(color: Color.teslaGreen, title: "电量", value: summary?.batteryDeltaText ?? "--%")
-                    TrendLegend(color: Color.teslaPrimaryText, title: "行程", value: summary?.mileageDeltaText ?? "-- km")
-                }
-            }
-
-            if samples.count >= 2 {
-                BatteryHistoryLineChart(samples: samples, height: chartHeight)
-            } else {
-                ContentUnavailableView {
-                    Label("等待趋势数据", systemImage: "chart.xyaxis.line")
-                } description: {
-                    Text("刷新车况后会记录电量与行程变化")
-                }
-                .frame(height: chartHeight)
-            }
-        }
-        .padding(18)
-        .background(Color.teslaCardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(Color.teslaHairline, lineWidth: 1)
-        }
-    }
-}
-
-private struct TrendLegend: View {
-    var color: Color
-    var title: String
-    var value: String
-
-    var body: some View {
-        VStack(alignment: .trailing, spacing: 3) {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(color)
-                    .frame(width: 6, height: 6)
-                Text(title)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(Color.teslaSecondaryText)
-            }
-            Text(value)
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .foregroundStyle(Color.teslaPrimaryText)
-                .lineLimit(1)
-        }
-    }
-}
-
-private struct BatteryHistoryLineChart: View {
-    var samples: [NinebotVehicleHistoryPoint]
-    var height: CGFloat
-
-    var body: some View {
-        VStack(spacing: 7) {
-            HStack {
-                Text("100%")
                 Spacer()
-                Text(totalMileageTopLabel)
-            }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(Color.teslaSecondaryText)
-
-            GeometryReader { proxy in
-                Canvas { context, size in
-                    drawGrid(in: &context, size: size)
-                    drawLine(
-                        values: samples.map { $0.battery.map(Double.init) },
-                        range: 0...100,
-                        color: Color.teslaGreen,
-                        in: &context,
-                        size: size
-                    )
-                    drawLine(
-                        values: samples.map(\.totalMileage),
-                        range: mileageRange,
-                        color: Color.teslaPrimaryText,
-                        in: &context,
-                        size: size
-                    )
-                }
-            }
-            .frame(height: height)
-            .background(Color.teslaControlBackground.opacity(0.7))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-            HStack {
-                Text(formatTrendTime(samples.first?.date))
-                Spacer()
-                Text("0%")
-                Spacer()
-                Text(formatTrendTime(samples.last?.date))
-            }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(Color.teslaSecondaryText)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("电量与行程趋势图")
-    }
-
-    private var mileageRange: ClosedRange<Double> {
-        let values = samples.compactMap(\.totalMileage)
-        guard let minimum = values.min(), let maximum = values.max() else { return 0...1 }
-        if maximum - minimum < 0.01 { return minimum...(minimum + 1) }
-        return minimum...maximum
-    }
-
-    private var totalMileageTopLabel: String {
-        guard let value = samples.compactMap(\.totalMileage).max() else { return "-- km" }
-        return "\(formatTrendMileage(value)) km"
-    }
-
-    private func drawGrid(in context: inout GraphicsContext, size: CGSize) {
-        let gridColor = Color.teslaHairline.opacity(0.8)
-        for fraction in [0.25, 0.5, 0.75] {
-            let y = size.height * fraction
-            var path = Path()
-            path.move(to: CGPoint(x: 0, y: y))
-            path.addLine(to: CGPoint(x: size.width, y: y))
-            context.stroke(path, with: .color(gridColor), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
-        }
-    }
-
-    private func drawLine(
-        values: [Double?],
-        range: ClosedRange<Double>,
-        color: Color,
-        in context: inout GraphicsContext,
-        size: CGSize
-    ) {
-        guard values.compactMap({ $0 }).count >= 2 else { return }
-        let lower = range.lowerBound
-        let span = max(range.upperBound - lower, 0.0001)
-        let inset: CGFloat = 10
-        let usableHeight = max(size.height - inset * 2, 1)
-        let usableWidth = max(size.width - inset * 2, 1)
-
-        var line = Path()
-        var hasActiveSegment = false
-        for (index, value) in values.enumerated() {
-            guard let value else {
-                hasActiveSegment = false
-                continue
-            }
-            let x = inset + usableWidth * CGFloat(index) / CGFloat(values.count - 1)
-            let progress = min(max((value - lower) / span, 0), 1)
-            let y = inset + usableHeight * (1 - CGFloat(progress))
-            if !hasActiveSegment {
-                line.move(to: CGPoint(x: x, y: y))
-                hasActiveSegment = true
-            } else {
-                line.addLine(to: CGPoint(x: x, y: y))
-            }
-        }
-
-        context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-    }
-
-    private func formatTrendTime(_ date: Date?) -> String {
-        guard let date else { return "--:--" }
-        return Self.timeFormatter.string(from: date)
-    }
-
-    private func formatTrendMileage(_ value: Double) -> String {
-        Self.mileageFormatter.string(from: NSNumber(value: value)) ?? "--"
-    }
-
-    private static let timeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
-        formatter.dateFormat = "MM/dd HH:mm"
-        return formatter
-    }()
-
-    private static let mileageFormatter: NumberFormatter = {
-        let formatter = NumberFormatter()
-        formatter.maximumFractionDigits = 1
-        formatter.minimumFractionDigits = 0
-        return formatter
-    }()
-}
-
-private struct BatteryChargingDetailCard: View {
-    var snapshot: NinebotVehicleSnapshot
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label(snapshot.state.isFullyCharged ? "充电完成" : "正在充电", systemImage: snapshot.state.isFullyCharged ? "checkmark.circle.fill" : "bolt.fill")
-                    .font(.headline)
+                Image(systemName: "calendar.badge.clock")
+                    .font(.title3.weight(.semibold))
                     .foregroundStyle(Color.teslaGreen)
-
-                Spacer()
-
-                Text(snapshot.state.estimatedFullChargeTimeText)
-                    .font(.subheadline.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(Color.teslaPrimaryText)
             }
 
-            DetailSection(title: "充电信息") {
-                DetailRow(title: "充电功率", value: snapshot.state.chargingPowerText, systemImage: "bolt.fill")
-                DetailRow(title: "充电速度", value: snapshot.state.estimatedChargingSpeedText, systemImage: "bolt.car.fill")
-                DetailRow(title: "预计充满", value: snapshot.state.estimatedFullChargeTimeText, systemImage: "timer")
-                DetailRow(title: "满电时间", value: snapshot.state.estimatedFullChargeClockText, systemImage: "clock.badge.checkmark.fill")
-                DetailRow(title: "充至 80%", value: snapshot.state.estimatedChargeTo80TimeText, systemImage: "battery.75")
-                DetailRow(title: snapshot.state.remainingChargeTimeSourceTitle, value: snapshot.state.remainingChargeTimeText, systemImage: "clock.badge.questionmark")
+            if weeklyPoints.isEmpty {
+                Label("暂无最近 7 天的充电功率快照", systemImage: "chart.xyaxis.line")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.teslaSecondaryText)
+                    .frame(maxWidth: .infinity, minHeight: 86, alignment: .center)
+                    .background(Color.teslaControlBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            } else {
+                ChargingPowerChart(points: weeklyPoints)
+                    .frame(height: 168)
+
+                HStack(spacing: 12) {
+                    ChargingPowerLegend(color: .blue, title: "低功率")
+                    ChargingPowerLegend(color: .orange, title: "中功率")
+                    ChargingPowerLegend(color: .red, title: "高功率")
+                    Spacer()
+                    Text("当前电量 \(snapshot.state.batteryText)")
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(Color.teslaSecondaryText)
+                }
+            }
+
+            VStack(spacing: 8) {
+                ForEach(dailyRows) { row in
+                    ChargingDaySummaryRow(summary: row)
+                }
             }
         }
         .padding(16)
@@ -985,6 +803,524 @@ private struct BatteryChargingDetailCard: View {
                 .stroke(Color.teslaHairline, lineWidth: 1)
         }
     }
+}
+
+private struct ChargingDaySummary: Identifiable {
+    var day: Date
+    var first: NinebotVehicleHistoryPoint?
+    var last: NinebotVehicleHistoryPoint?
+    var peakPower: Double?
+    var sampleCount: Int
+    var id: Date { day }
+}
+
+private struct ChargingDaySummaryRow: View {
+    var summary: ChargingDaySummary
+
+    private var batteryText: String {
+        guard let first = summary.first?.battery, let last = summary.last?.battery else { return "电量 --" }
+        return "电量 \(first)% → \(last)%"
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(summary.day, format: .dateTime.month(.twoDigits).day(.twoDigits).weekday(.abbreviated))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.teslaPrimaryText)
+                if let first = summary.first, let last = summary.last {
+                    Text("时间 \(formatTime(first.date))–\(formatTime(last.date))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(Color.teslaSecondaryText)
+                } else {
+                    Text("暂无充电")
+                        .font(.caption2)
+                        .foregroundStyle(Color.teslaSecondaryText)
+                }
+            }
+            Spacer(minLength: 6)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(batteryText)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.teslaPrimaryText)
+                Text("峰值 \(summary.peakPower.map { formatNumber($0, unit: " W", maximumFractionDigits: 0) } ?? "--") · \(summary.sampleCount) 次")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Color.teslaSecondaryText)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color.teslaControlBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+private struct ChargingPowerLegend: View {
+    var color: Color
+    var title: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(Color.teslaSecondaryText)
+        }
+    }
+}
+
+private struct ChargingPowerCurveCard: View {
+    var points: [NinebotVehicleHistoryPoint]
+    var currentPoint: NinebotVehicleHistoryPoint? = nil
+    var currentPower: Double?
+
+    private var powerPoints: [NinebotVehicleHistoryPoint] {
+        var values = points.filter { ($0.chargingPower ?? -1) >= 0 }
+        if let currentPoint, let currentPower, currentPower.isFinite, currentPower >= 0 {
+            var live = currentPoint
+            live.chargingPower = currentPower
+            // Include the live reading immediately instead of waiting for the
+            // next persistence cycle to write a history point.
+            values.removeAll { $0.id == live.id }
+            values.append(live)
+        }
+        return values.sorted { $0.date < $1.date }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("充电功率曲线")
+                        .font(.headline.weight(.semibold))
+                    Text("功率随时间变化 · 快照越多越准确")
+                        .font(.caption)
+                        .foregroundStyle(Color.teslaSecondaryText)
+                }
+                Spacer()
+                Text(currentPower.map { formatNumber($0, unit: " W", maximumFractionDigits: 0) } ?? "等待数据")
+                    .font(.subheadline.monospacedDigit().weight(.bold))
+                    .foregroundStyle(Color.teslaGreen)
+            }
+
+            if powerPoints.isEmpty {
+                Text("正在等待第一条充电功率快照")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.teslaSecondaryText)
+                    .frame(maxWidth: .infinity, minHeight: 120, alignment: .center)
+                    .background(Color.teslaControlBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            } else {
+                ChargingPowerChart(points: powerPoints)
+                    .frame(height: 168)
+                HStack(spacing: 12) {
+                    ChargingPowerLegend(color: .blue, title: "低功率")
+                    ChargingPowerLegend(color: .orange, title: "中功率")
+                    ChargingPowerLegend(color: .red, title: "高功率")
+                    Spacer()
+                }
+            }
+        }
+        .padding(14)
+        .background(Color.teslaControlBackground.opacity(0.62), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+private struct ChargingPowerChart: View {
+    var points: [NinebotVehicleHistoryPoint]
+
+    private var powers: [Double] { points.map { max($0.chargingPower ?? 0, 0) } }
+    private var maxPower: Double { max(powers.max() ?? 0, 1) }
+    private var startDate: Date { points.first?.date ?? Date() }
+    private var endDate: Date { points.last?.date ?? startDate }
+
+    var body: some View {
+        VStack(spacing: 7) {
+            GeometryReader { proxy in
+                ZStack(alignment: .bottomLeading) {
+                    HStack(spacing: 0) {
+                        ForEach(0..<4, id: \.self) { _ in
+                            Rectangle().fill(Color.teslaHairline.opacity(0.45)).frame(width: 0.7).frame(maxWidth: .infinity)
+                        }
+                    }
+                    VStack(spacing: 0) {
+                        ForEach(0..<4, id: \.self) { _ in
+                            Rectangle().fill(Color.teslaHairline.opacity(0.35)).frame(height: 0.7).frame(maxHeight: .infinity)
+                        }
+                    }
+                    PowerAreaShape(points: points, maxPower: maxPower, startDate: startDate, endDate: endDate)
+                        .fill(LinearGradient(colors: [Color.teslaGreen.opacity(0.25), Color.teslaGreen.opacity(0.02)], startPoint: .top, endPoint: .bottom))
+                    PowerLineShape(points: points, maxPower: maxPower, startDate: startDate, endDate: endDate)
+                        .stroke(Color.teslaHairline.opacity(0.45), style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
+                    ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
+                        if index > 0 {
+                            PowerSegmentShape(
+                                from: points[index - 1],
+                                to: point,
+                                maxPower: maxPower,
+                                startDate: startDate,
+                                endDate: endDate
+                            )
+                            .stroke(powerColor(for: ((points[index - 1].chargingPower ?? 0) + (point.chargingPower ?? 0)) / 2), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                        }
+                        Circle()
+                            .fill(powerColor(for: point.chargingPower ?? 0))
+                            .frame(width: 7, height: 7)
+                            .position(x: x(for: point.date, width: proxy.size.width), y: y(for: point.chargingPower ?? 0, height: proxy.size.height))
+                    }
+                }
+            }
+            .padding(.horizontal, 3)
+
+            HStack {
+                Text(formatTime(startDate))
+                Spacer()
+                if endDate > startDate { Text(formatTime(endDate)) }
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(Color.teslaSecondaryText)
+        }
+    }
+
+    private func x(for date: Date, width: CGFloat) -> CGFloat {
+        guard endDate > startDate else { return width / 2 }
+        return CGFloat(date.timeIntervalSince(startDate) / endDate.timeIntervalSince(startDate)) * width
+    }
+    private func y(for power: Double, height: CGFloat) -> CGFloat {
+        height - CGFloat(min(max(power / maxPower, 0), 1)) * height
+    }
+
+    private func powerColor(for power: Double) -> Color {
+        let ratio = min(max(power / maxPower, 0), 1)
+        if ratio < 0.34 { return .blue }
+        if ratio < 0.67 { return .orange }
+        return .red
+    }
+}
+
+private struct PowerSegmentShape: Shape {
+    var from: NinebotVehicleHistoryPoint
+    var to: NinebotVehicleHistoryPoint
+    var maxPower: Double
+    var startDate: Date
+    var endDate: Date
+
+    func path(in rect: CGRect) -> Path {
+        func point(_ sample: NinebotVehicleHistoryPoint) -> CGPoint {
+            let x: CGFloat = endDate > startDate
+                ? CGFloat(sample.date.timeIntervalSince(startDate) / endDate.timeIntervalSince(startDate)) * rect.width
+                : rect.width / 2
+            let y = rect.height - CGFloat(min(max((sample.chargingPower ?? 0) / maxPower, 0), 1)) * rect.height
+            return CGPoint(x: x, y: y)
+        }
+        let start = point(from)
+        let end = point(to)
+        let midpoint = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+        var path = Path()
+        path.move(to: start)
+        path.addQuadCurve(to: end, control: midpoint)
+        return path
+    }
+}
+
+private struct PowerLineShape: Shape {
+    var points: [NinebotVehicleHistoryPoint]
+    var maxPower: Double
+    var startDate: Date
+    var endDate: Date
+    func path(in rect: CGRect) -> Path {
+        let locations = points.map { point in
+            let x: CGFloat = endDate > startDate
+                ? CGFloat(point.date.timeIntervalSince(startDate) / endDate.timeIntervalSince(startDate)) * rect.width
+                : rect.width / 2
+            let y = rect.height - CGFloat(min(max((point.chargingPower ?? 0) / maxPower, 0), 1)) * rect.height
+            return CGPoint(x: x, y: y)
+        }
+        guard let first = locations.first else { return Path() }
+        var path = Path()
+        path.move(to: first)
+        guard locations.count > 1 else { return path }
+
+        for index in 1..<locations.count {
+            let previous = locations[index - 1]
+            let current = locations[index]
+            let midpoint = CGPoint(x: (previous.x + current.x) / 2, y: (previous.y + current.y) / 2)
+            path.addQuadCurve(to: midpoint, control: previous)
+            if index == locations.count - 1 {
+                path.addQuadCurve(to: current, control: midpoint)
+            }
+        }
+        return path
+    }
+}
+
+private struct PowerAreaShape: Shape {
+    var points: [NinebotVehicleHistoryPoint]
+    var maxPower: Double
+    var startDate: Date
+    var endDate: Date
+    func path(in rect: CGRect) -> Path {
+        var path = PowerLineShape(points: points, maxPower: maxPower, startDate: startDate, endDate: endDate).path(in: rect)
+        guard let first = points.first, let last = points.last else { return path }
+        let firstX = endDate > startDate ? CGFloat(first.date.timeIntervalSince(startDate) / endDate.timeIntervalSince(startDate)) * rect.width : rect.width / 2
+        let lastX = endDate > startDate ? CGFloat(last.date.timeIntervalSince(startDate) / endDate.timeIntervalSince(startDate)) * rect.width : rect.width / 2
+        path.addLine(to: CGPoint(x: lastX, y: rect.height))
+        path.addLine(to: CGPoint(x: firstX, y: rect.height))
+        path.closeSubpath()
+        return path
+    }
+}
+
+private struct ElectricityStatisticsCard: View {
+    var snapshot: NinebotVehicleSnapshot
+    var points: [NinebotVehicleHistoryPoint]
+    @State private var selectedDays = 7
+
+    private var analysis: ElectricityStatisticsAnalysis {
+        ElectricityStatisticsAnalysis(snapshot: snapshot, history: points, days: selectedDays)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("用电统计")
+                        .font(.headline.weight(.semibold))
+                    Text("接口行程能耗优先，缺失时按电池容量换算")
+                        .font(.caption)
+                        .foregroundStyle(Color.teslaSecondaryText)
+                }
+                Spacer()
+                Picker("统计周期", selection: $selectedDays) {
+                    Text("7天").tag(7)
+                    Text("30天").tag(30)
+                    Text("90天").tag(90)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 152)
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                BasicInfoTile(title: "消耗电量", value: formatNumber(analysis.percent, unit: "%", maximumFractionDigits: 1), systemImage: "battery.50")
+                BasicInfoTile(title: "耗电量", value: formatKWh(analysis.kWh), systemImage: "bolt.horizontal.fill")
+                BasicInfoTile(title: "度电", value: formatKWh(analysis.kWh), systemImage: "powerplug.fill")
+            }
+
+            ElectricityLineChart(samples: analysis.samples)
+                .frame(height: 178)
+
+            HStack(spacing: 14) {
+                ElectricityLegend(color: .orange, title: "百分比")
+                ElectricityLegend(color: Color.teslaGreen, title: "kWh / 度电")
+                Spacer()
+                Text(analysis.periodText)
+                    .font(.caption2)
+                    .foregroundStyle(Color.teslaSecondaryText)
+            }
+        }
+        .padding(16)
+        .background(Color.teslaCardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.teslaHairline, lineWidth: 1) }
+    }
+}
+
+private struct ElectricityLegend: View {
+    var color: Color
+    var title: String
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(title).font(.caption2.weight(.medium)).foregroundStyle(Color.teslaSecondaryText)
+        }
+    }
+}
+
+private struct ElectricitySample: Identifiable {
+    var date: Date
+    var percent: Double
+    var kWh: Double
+    var id: Date { date }
+}
+
+private struct ElectricityStatisticsAnalysis {
+    var snapshot: NinebotVehicleSnapshot
+    var history: [NinebotVehicleHistoryPoint]
+    var days: Int
+
+    var startDate: Date { Calendar.current.date(byAdding: .day, value: -(days - 1), to: Date()) ?? Date() }
+    var periodText: String { "最近 \(days) 天" }
+
+    /// Interface trip energy is the primary source. Battery percentage deltas
+    /// are used only for dates without ride records, avoiding double counting
+    /// the exact same ride once as a trip and again as a battery decline.
+    var samples: [ElectricitySample] {
+        let calendar = Calendar.current
+        let firstDay = calendar.startOfDay(for: startDate)
+        var daily: [Date: (percent: Double, kWh: Double)] = [:]
+        var daysWithRideMeasurement = Set<Date>()
+        let capacityWh = snapshot.state.batteryCapacityWh
+
+        for ride in snapshot.state.rides {
+            guard let date = ride.startedAt ?? ride.endedAt,
+                  date >= firstDay else { continue }
+            let percentFromInterface = normalizedRideUsedPercent(ride.usedElectricity)
+            let energy = recordEnergyKWh(ride, capacityWh: capacityWh)
+            guard percentFromInterface != nil || energy != nil else { continue }
+
+            let key = calendar.startOfDay(for: date)
+            let percent = percentFromInterface
+                ?? energy.flatMap { energy in
+                    guard let capacityWh, capacityWh > 0 else { return nil }
+                    return energy * 1000 / capacityWh * 100
+                }
+                ?? 0
+            daily[key, default: (0, 0)].percent += max(percent, 0)
+            daily[key, default: (0, 0)].kWh += max(energy ?? 0, 0)
+            daysWithRideMeasurement.insert(key)
+        }
+
+        let sortedHistory = history.sorted { $0.date < $1.date }
+        for pair in zip(sortedHistory, sortedHistory.dropFirst()) {
+            let previous = pair.0
+            let current = pair.1
+            let key = calendar.startOfDay(for: current.date)
+            guard current.date >= firstDay,
+                  !daysWithRideMeasurement.contains(key),
+                  current.isCharging != true,
+                  previous.isCharging != true,
+                  let before = previous.battery,
+                  let after = current.battery,
+                  before > after,
+                  let capacityWh, capacityWh > 0 else { continue }
+            let percent = Double(before - after)
+            daily[key, default: (0, 0)].percent += percent
+            daily[key, default: (0, 0)].kWh += percent * capacityWh / 100 / 1000
+        }
+
+        return (0..<days).compactMap { offset in
+            guard let date = calendar.date(byAdding: .day, value: offset, to: firstDay) else { return nil }
+            let value = daily[date] ?? (0, 0)
+            return ElectricitySample(date: date, percent: value.percent, kWh: value.kWh)
+        }
+    }
+
+    var percent: Double { samples.reduce(0) { $0 + $1.percent } }
+    var kWh: Double { samples.reduce(0) { $0 + $1.kWh } }
+}
+
+private func normalizedRideUsedPercent(_ value: Double?) -> Double? {
+    guard let value, value > 0, value <= 100 else { return nil }
+    return value
+}
+
+private struct ElectricityLineChart: View {
+    var samples: [ElectricitySample]
+    private var maxPercent: Double { max(samples.map(\.percent).max() ?? 0, 1) }
+    private var maxKWh: Double { max(samples.map(\.kWh).max() ?? 0, 0.01) }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            GeometryReader { proxy in
+                ZStack(alignment: .bottomLeading) {
+                    VStack(spacing: 0) {
+                        ForEach(0..<4, id: \.self) { _ in
+                            Rectangle()
+                                .fill(Color.teslaHairline.opacity(0.35))
+                                .frame(height: 0.7)
+                                .frame(maxHeight: .infinity)
+                        }
+                    }
+                    if samples.contains(where: { $0.percent > 0 || $0.kWh > 0 }) {
+                        ElectricitySeriesShape(samples: samples, value: { $0.percent }, maxValue: maxPercent)
+                            .stroke(Color.orange, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                        ElectricitySeriesShape(samples: samples, value: { $0.kWh }, maxValue: maxKWh)
+                            .stroke(Color.teslaGreen, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                    } else {
+                        Text("暂无足够的行程或电量快照")
+                            .font(.caption)
+                            .foregroundStyle(Color.teslaSecondaryText)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+
+                    HStack {
+                        Text("0–\(formatNumber(maxPercent, unit: "%", maximumFractionDigits: 0))")
+                        Spacer()
+                        Text("0–\(formatKWh(maxKWh))")
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Color.teslaSecondaryText)
+                    .padding(.horizontal, 4)
+                    .padding(.bottom, 3)
+                }
+            }
+
+            if samples.count == 7 {
+                HStack(spacing: 0) {
+                    ForEach(samples) { sample in
+                        Text(weekdayLabel(for: sample.date))
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(Color.teslaSecondaryText)
+            } else {
+                HStack {
+                    Text(calendarDayLabel(for: samples.first?.date))
+                    Spacer()
+                    Text(calendarDayLabel(for: samples.last?.date))
+                }
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(Color.teslaSecondaryText)
+                .padding(.horizontal, 4)
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func weekdayLabel(for date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "EE"
+        return formatter.string(from: date)
+    }
+
+    private func calendarDayLabel(for date: Date?) -> String {
+        guard let date else { return "" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = samples.count <= 30 ? "M/d" : "M月"
+        return formatter.string(from: date)
+    }
+}
+
+private struct ElectricitySeriesShape: Shape {
+    var samples: [ElectricitySample]
+    var value: (ElectricitySample) -> Double
+    var maxValue: Double
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        for (index, sample) in samples.enumerated() {
+            let x = samples.count > 1 ? CGFloat(index) / CGFloat(samples.count - 1) * rect.width : rect.width / 2
+            let y = rect.height - CGFloat(min(max(value(sample) / maxValue, 0), 1)) * rect.height
+            if index == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
+        }
+        return path
+    }
+}
+
+private func recordEnergyKWh(_ record: NinebotRideRecord, capacityWh: Double?) -> Double? {
+    if let energy = record.energy, energy > 0 {
+        // The Ninebot travel endpoint reports ec/energy in Wh in current and
+        // legacy payloads (for example 200 means 200 Wh).
+        return energy / 1000
+    }
+    if let used = normalizedRideUsedPercent(record.usedElectricity), let capacityWh, capacityWh > 0 {
+        return used * capacityWh / 100 / 1000
+    }
+    return nil
+}
+
+private func formatKWh(_ value: Double?) -> String {
+    formatNumber(value, unit: " kWh", maximumFractionDigits: 2)
 }
 
 private struct BatteryDetailMiniMetric: View {
@@ -1016,6 +1352,67 @@ private struct BatteryDetailMiniMetric: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.teslaControlBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+private struct VehicleChargingAnalysisPanel: View {
+    var snapshot: NinebotVehicleSnapshot
+    var points: [NinebotVehicleHistoryPoint]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("充电分析")
+                        .font(.headline)
+                        .foregroundStyle(Color.teslaPrimaryText)
+                    Text(snapshot.state.isCharging == true ? "当前正在充电" : "按本地快照统计")
+                        .font(.caption)
+                        .foregroundStyle(Color.teslaSecondaryText)
+                }
+
+                Spacer()
+
+                Text(snapshot.state.chargingStateText)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(snapshot.state.isCharging == true ? Color.teslaGreen : Color.teslaSecondaryText)
+            }
+
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 10),
+                    GridItem(.flexible(), spacing: 10)
+                ],
+                spacing: 10
+            ) {
+                BasicInfoTile(title: "功率", value: snapshot.state.chargingPowerText, systemImage: "bolt.fill")
+                BasicInfoTile(title: "温度", value: snapshot.state.batteryTemperatureText, systemImage: "thermometer.medium")
+                BasicInfoTile(title: "电压", value: snapshot.state.batteryVoltageText, systemImage: "bolt.batteryblock.fill")
+                BasicInfoTile(title: "充电速度", value: snapshot.state.estimatedChargingSpeedText, systemImage: "bolt.car.fill")
+                BasicInfoTile(title: "充电快照", value: "\(chargingPoints.count) 个", systemImage: "clock.arrow.circlepath")
+                BasicInfoTile(title: "电量变化", value: chargingDeltaText, systemImage: "battery.100")
+            }
+        }
+        .padding(16)
+        .background(Color.teslaCardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.teslaHairline, lineWidth: 1)
+        }
+    }
+
+    private var chargingPoints: [NinebotVehicleHistoryPoint] {
+        points.filter { $0.isCharging == true }.sorted { $0.date < $1.date }
+    }
+
+    private var chargingDeltaText: String {
+        guard let first = chargingPoints.first?.battery,
+              let last = chargingPoints.last?.battery else {
+            return "--%"
+        }
+        let delta = last - first
+        return "\(delta >= 0 ? "+" : "")\(delta)%"
     }
 }
 
@@ -1132,8 +1529,8 @@ private struct NinebotVehicleMapView: View {
     }
 
     private func openInAppleMaps() {
-        let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        let mapItem = MKMapItem(location: location, address: nil)
+        let placemark = MKPlacemark(coordinate: coordinate)
+        let mapItem = MKMapItem(placemark: placemark)
         mapItem.name = snapshot.vehicle.name
         mapItem.openInMaps()
     }
@@ -1270,8 +1667,12 @@ struct NinebotTripsTabView: View {
                 recordedRides: model.recordedRides(for: snapshot.vehicle.sn)
             )
         } else {
-            EmptyDashboardView(hasConfiguration: model.hasConfiguration)
-                .padding(.horizontal, 16)
+            EmptyDashboardView(
+                hasConfiguration: model.hasConfiguration,
+                isLoading: model.isLoading,
+                onRetry: { Task { await model.refreshDashboard() } }
+            )
+            .padding(.horizontal, 16)
                 .background(Color.teslaPageBackground.ignoresSafeArea())
                 .navigationTitle("行程")
                 .navigationBarTitleDisplayMode(.inline)
@@ -1299,14 +1700,17 @@ private struct NinebotTripsView: View {
                     months: monthOptions,
                     selectedMonth: selectedMonth,
                     nextFetchMonth: nextFetchMonth,
-                    isSyncing: model.syncingTravelMonth != nil,
+                    isSyncing: model.isSyncingTravelMonth(
+                        vehicleSN: snapshot.vehicle.sn,
+                        month: selectedMonth
+                    ),
                     onSelect: { selectedMonth = $0 },
                     onFetchOlder: {
-                        let targetMonth = nextFetchMonth
-                        selectedMonth = targetMonth
-                        Task {
-                            await model.syncTravelMonth(vehicleSN: snapshot.vehicle.sn, month: targetMonth)
-                        }
+                        // Changing the selection drives the keyed `.task`
+                        // below. Avoid starting a second untracked request;
+                        // that race used to make the selected month lose its
+                        // fetch when another month was still loading.
+                        selectedMonth = nextFetchMonth
                     }
                 )
                 RideListSection(
@@ -1318,21 +1722,67 @@ private struct NinebotTripsView: View {
                 )
             }
             .padding(16)
+            // Keep the final card above the floating tab bar so it can always
+            // be scrolled fully into view on compact iPhones.
+            .padding(.bottom, 104)
+        }
+        .safeAreaPadding(.bottom, 8)
+        .onAppear {
+            // Start synchronously from the view model. Its unstructured task
+            // survives a SwiftUI tab transition, so a cancelled view task can
+            // no longer leave the month stuck at “准备获取”.
+            model.startTravelMonthSyncIfNeeded(
+                vehicleSN: snapshot.vehicle.sn,
+                month: selectedMonth
+            )
+        }
+        .onChange(of: selectedMonth) { _ in
+            model.startTravelMonthSyncIfNeeded(
+                vehicleSN: snapshot.vehicle.sn,
+                month: selectedMonth
+            )
         }
         .background(Color.teslaPageBackground.ignoresSafeArea())
         .navigationTitle("行程")
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    /// The view model retains a de-duplicated in-memory archive. Reading this
+    /// avoids repeated UserDefaults decoding and avoids invoking the computed
+    /// `state.rides` de-duplication path multiple times during layout.
+    private var archiveRecords: [NinebotRideRecord] {
+        model.travelRecords(for: snapshot.vehicle.sn)
+    }
+
     private var monthOptions: [String] {
-        var months = Set(snapshot.state.rides.compactMap(tripMonthString(for:)))
-        months.insert(tripMonthString(for: Date()))
-        months.insert(selectedMonth)
-        return months.sorted(by: >)
+        let newestMonth = tripMonthString(for: Date())
+        let knownMonths = archiveRecords.compactMap(tripMonthString(for:))
+        let oldestMonth = min(knownMonths.min() ?? newestMonth, selectedMonth)
+
+        // Keep the picker continuous instead of showing only months that
+        // already contain rides. Sparse archives used to make whole months
+        // between two rides impossible to select and request directly.
+        var months: [String] = []
+        var month = newestMonth
+        for _ in 0..<240 {
+            months.append(month)
+            guard month > oldestMonth else { break }
+            let previous = previousTripMonth(before: month)
+            guard previous < month else { break }
+            month = previous
+        }
+        if !months.contains(selectedMonth) {
+            months.append(selectedMonth)
+        }
+        return Array(Set(months)).sorted(by: >)
     }
 
     private var filteredRecords: [NinebotRideRecord] {
-        snapshot.state.rides.filter { tripMonthString(for: $0) == selectedMonth }
+        archiveRecords.lazy
+            .filter { tripMonthString(for: $0) == selectedMonth }
+            .sorted {
+                ($0.startedAt ?? $0.endedAt ?? .distantPast) > ($1.startedAt ?? $1.endedAt ?? .distantPast)
+            }
     }
 
     private var nextFetchMonth: String {
@@ -1419,13 +1869,31 @@ private func tripMonthString(for record: NinebotRideRecord) -> String? {
     return tripMonthString(for: date)
 }
 
+private enum TripListFormatters {
+    // These helpers are called for every archived trip while a SwiftUI body is
+    // evaluated. Reusing formatters avoids allocating hundreds of ICU
+    // DateFormatters when the Records tab first opens. All call sites are on
+    // the main actor in the SwiftUI view hierarchy.
+    static let month: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        formatter.dateFormat = "yyyyMM"
+        return formatter
+    }()
+
+    static let rideDate: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+}
+
 private func tripMonthString(for date: Date) -> String {
-    let formatter = DateFormatter()
-    formatter.calendar = Calendar(identifier: .gregorian)
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
-    formatter.dateFormat = "yyyyMM"
-    return formatter.string(from: date)
+    TripListFormatters.month.string(from: date)
 }
 
 private func previousTripMonth(before month: String) -> String {
@@ -1557,7 +2025,7 @@ private func vehicleAccountTitle(for snapshot: NinebotVehicleSnapshot, fallback:
     if !fallback.isEmpty, fallback != "未绑定账号" {
         return "\(fallback) 账号"
     }
-    return "当前九号账号"
+    return "当前代理账号"
 }
 
 private struct VehiclePickerRow: View {
@@ -1566,7 +2034,7 @@ private struct VehiclePickerRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            VehicleImage(vehicle: snapshot.vehicle, size: 52)
+            VehicleImage(urlString: snapshot.vehicle.imageURLString, size: 52)
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1629,6 +2097,11 @@ private struct CompactVehicleHeader: View {
                 .background(Color.teslaPageBackground)
         }
         .ignoresSafeArea(edges: .top)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.black.opacity(0.06))
+                .frame(height: 0.5)
+        }
     }
 }
 
@@ -1636,12 +2109,12 @@ private struct VehicleControlHero: View {
     var snapshot: NinebotVehicleSnapshot
     var canSwitchVehicle: Bool
     var resolvedAddress: String?
-    var showsUpdateTime: Bool
-    var isCapturePrivacyEnabled: Bool
-    var isCapturePrivacyObscured: Bool
+    var dashboardUpdatedAt: Date
+    var isRefreshing: Bool
     var isLoading: Bool
     var onRingBell: () -> Void
     var onSwitchVehicle: () -> Void
+    @State private var previewMode: VehicleMotionSceneMode?
 
     var body: some View {
         VStack(spacing: 16) {
@@ -1691,11 +2164,6 @@ private struct VehicleControlHero: View {
                                     .foregroundStyle(Color.teslaSecondaryText)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
-                                    .capturePrivacyProtected(
-                                        isEnabled: isCapturePrivacyEnabled,
-                                        isObscured: isCapturePrivacyObscured,
-                                        cornerRadius: 6
-                                    )
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -1705,57 +2173,66 @@ private struct VehicleControlHero: View {
                                 .foregroundStyle(Color.teslaSecondaryText)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                                .capturePrivacyProtected(
-                                    isEnabled: isCapturePrivacyEnabled,
-                                    isObscured: isCapturePrivacyObscured,
-                                    cornerRadius: 6
-                                )
                         }
-                    } else if showsUpdateTime {
-                        Text("更新 \(formatDate(snapshot.state.updatedAt))")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(Color.teslaSecondaryText)
-                            .lineLimit(1)
                     }
+
+                    HStack(spacing: 4) {
+                        Image(systemName: isRefreshing ? "arrow.triangle.2.circlepath" : "clock")
+                        Text(isRefreshing ? "正在更新…" : "更新于 \(formatTime(dashboardUpdatedAt))")
+                    }
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color.teslaSecondaryText)
+                    .lineLimit(1)
+                    .accessibilityLabel(isRefreshing ? "正在更新车辆状态" : "数据更新于 \(formatDate(dashboardUpdatedAt))")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 Spacer(minLength: 12)
 
-                VehicleHeroStatusStack(state: snapshot.state)
-            }
-
-            if snapshot.state.isPoweredOn == false {
-                PowerOffWarningBanner()
-            }
-
-            VStack(spacing: 6) {
-                Text(snapshot.state.localEstimatedMileageText)
-                    .font(.system(size: 44, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(Color.teslaPrimaryText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-
-                AlgorithmEstimateTitle(
-                    isUsingDefaultAlgorithm: snapshot.state.isUsingDefaultAlgorithmFallback,
-                    font: .footnote.weight(.medium),
-                    foreground: Color.teslaSecondaryText
+                StatusChip(
+                    title: compactVehicleStatusText(snapshot.state),
+                    systemImage: statusSystemImage(snapshot.state),
+                    color: statusColor(snapshot.state)
                 )
             }
 
-            ZStack(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color.black.opacity(0.035))
-                    .frame(height: 24)
-                    .blur(radius: 16)
-                    .offset(y: 60)
+            VehicleRangeHeroCard(
+                title: snapshot.state.isCharging == true ? "充电后预估续航" : "预计可行驶",
+                rangeText: snapshot.state.localEstimatedMileageText
+            )
 
-                VehicleImage(vehicle: snapshot.vehicle, size: 246, showsBackground: false)
-                    .shadow(color: Color.black.opacity(0.12), radius: 24, x: 0, y: 18)
+            VehicleMotionScene(snapshot: snapshot, previewMode: previewMode)
+                .frame(maxWidth: .infinity)
+                .frame(height: 336)
+
+            HStack(spacing: 10) {
+                Label(
+                    previewMode.map { "演示：\($0.title)" } ?? "实时车况",
+                    systemImage: previewMode == nil ? "dot.radiowaves.left.and.right" : "eye"
+                )
+                .font(.caption.weight(.medium))
+                .foregroundStyle(previewMode == nil ? Color.teslaSecondaryText : Color.teslaGreen)
+                .lineLimit(1)
+                .contentTransition(.opacity)
+
+                Spacer(minLength: 4)
+
+                Button(action: showNextScenePreview) {
+                    HStack(spacing: 6) {
+                        Image(systemName: previewMode == nil ? "cube.transparent" : "arrow.triangle.2.circlepath")
+                        Text(previewMode == nil ? "预览下一状态" : (previewMode == .charging ? "返回真实车况" : "下一个：\(nextPreviewMode.title)"))
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.teslaPrimaryText)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Color.teslaCardBackground, in: Capsule())
+                    .overlay(Capsule().stroke(Color.teslaHairline, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("仅切换场景预览，不会改变车辆真实状态")
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: 196)
+            .onChange(of: snapshot.vehicle.sn) { _, _ in previewMode = nil }
 
             VStack(spacing: 12) {
                 BatteryProgressBar(value: snapshot.state.batteryFraction)
@@ -1764,21 +2241,42 @@ private struct VehicleControlHero: View {
                     TeslaHeroMetric(title: "电量", value: snapshot.state.batteryText, systemImage: "battery.100")
                     Divider()
                         .frame(height: 34)
-                    TeslaHeroMetric(title: snapshot.state.estimatedMileageSourceTitle, value: snapshot.state.officialEstimatedMileageText, systemImage: "road.lanes")
+                    TeslaHeroMetric(
+                        title: snapshot.state.isCharging == true ? "充电功率" : "接口续航",
+                        value: snapshot.state.isCharging == true ? snapshot.state.chargingPowerText : snapshot.state.enduranceText,
+                        systemImage: snapshot.state.isCharging == true ? "bolt.fill" : "road.lanes"
+                    )
                     Divider()
                         .frame(height: 34)
-                    TeslaHeroMetric(title: "均速", value: snapshot.state.averageSpeedText, systemImage: "speedometer")
+                    TeslaHeroMetric(
+                        title: snapshot.state.isCharging == true ? "电池温度" : "最高速度",
+                        value: snapshot.state.isCharging == true ? snapshot.state.batteryTemperatureText : snapshot.state.maximumSpeedText,
+                        systemImage: snapshot.state.isCharging == true ? "thermometer.medium" : "speedometer"
+                    )
                 }
             }
 
-            if snapshot.state.isCharging == true && !snapshot.state.isFullyCharged {
-                ChargingStatusView(state: snapshot.state)
-                    .padding(.horizontal, -6)
-            }
         }
         .padding(.horizontal, 22)
         .padding(.top, 10)
         .padding(.bottom, 4)
+    }
+
+    private var nextPreviewMode: VehicleMotionSceneMode {
+        let current = previewMode ?? VehicleMotionSceneMode.actualMode(for: snapshot)
+        return current.next
+    }
+
+    private func showNextScenePreview() {
+        withAnimation(.spring(response: 0.48, dampingFraction: 0.88)) {
+            if previewMode == nil {
+                previewMode = nextPreviewMode
+            } else if previewMode == .charging {
+                previewMode = nil
+            } else {
+                previewMode = nextPreviewMode
+            }
+        }
     }
 
     private var normalizedResolvedAddress: String? {
@@ -1789,37 +2287,1737 @@ private struct VehicleControlHero: View {
     }
 }
 
-private struct AlgorithmEstimateTitle: View {
-    var isUsingDefaultAlgorithm: Bool
-    var font: Font
-    var foreground: Color
-    @State private var isShowingFallbackInfo = false
+private struct ChargingDashboardHero: View {
+    var snapshot: NinebotVehicleSnapshot
+    var canSwitchVehicle: Bool
+    var onSwitchVehicle: () -> Void
 
     var body: some View {
-        HStack(spacing: 3) {
-            Text("算法预估")
-                .font(font)
-                .foregroundStyle(foreground)
-                .lineLimit(1)
-
-            if isUsingDefaultAlgorithm {
+        VStack(spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Button {
-                    isShowingFallbackInfo = true
+                    guard canSwitchVehicle else { return }
+                    onSwitchVehicle()
                 } label: {
-                    Image(systemName: "info.circle")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(foreground)
-                        .frame(width: 18, height: 18)
+                    HStack(spacing: 6) {
+                        Text(snapshot.vehicle.name)
+                            .font(.title3.weight(.bold))
+                            .lineLimit(1)
+                        if canSwitchVehicle {
+                            Image(systemName: "chevron.down")
+                                .font(.caption.weight(.bold))
+                        }
+                    }
+                    .foregroundStyle(Color.teslaPrimaryText)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("查看算法预估说明")
+                .accessibilityLabel(canSwitchVehicle ? "切换车辆" : snapshot.vehicle.name)
+
+                Spacer(minLength: 12)
+
+                Text("CHARGING / LIVE")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .tracking(1.1)
+                    .foregroundStyle(Color.teslaGreen)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 5)
+
+            VehicleMotionScene(snapshot: snapshot)
+                .frame(maxWidth: .infinity)
+                .frame(height: 530)
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+private struct VehicleRangeHeroCard: View {
+    var title: String
+    var rangeText: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "road.lanes")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(Color.teslaGreen)
+                .frame(width: 38, height: 38)
+                .background(Color.teslaGreen.opacity(0.14), in: Circle())
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.teslaSecondaryText)
+                Text(rangeText)
+                    .font(.system(size: 31, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.teslaPrimaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(Color.teslaCardBackground.opacity(0.78), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.teslaHairline.opacity(0.9), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.08), radius: 14, x: 0, y: 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("预计可行驶 \(rangeText)")
+    }
+}
+
+private enum VehicleMotionSceneMode: CaseIterable, Equatable {
+    case parked
+    case riding
+    case charging
+
+    var title: String {
+        switch self {
+        case .parked: return "已停稳"
+        case .riding: return "行驶中"
+        case .charging: return "充电中"
+        }
+    }
+
+    var next: VehicleMotionSceneMode {
+        guard let index = Self.allCases.firstIndex(of: self) else { return .parked }
+        return Self.allCases[(index + 1) % Self.allCases.count]
+    }
+
+    static func actualMode(for snapshot: NinebotVehicleSnapshot) -> VehicleMotionSceneMode {
+        if snapshot.state.isCharging == true { return .charging }
+        return snapshot.state.isRideActive ? .riding : .parked
+    }
+}
+
+/// 主页车辆动态场景。
+///
+/// v1.2.62 重构主页时只保留了静态 VehicleImage，导致旧版的道路、车辆和充电画面消失。
+/// 这里保留当前版本的数据和登录结构，仅恢复一个不依赖额外网络请求的本地场景，确保深色模式、离线和图片接口异常时仍然有稳定画面。
+private enum RideWeatherCondition: String, Codable, Equatable {
+    case clear
+    case partlyCloudy
+    case cloudy
+    case rain
+    case storm
+    case snow
+    case fog
+
+    var title: String {
+        switch self {
+        case .clear: return "晴"
+        case .partlyCloudy: return "多云"
+        case .cloudy: return "阴天"
+        case .rain: return "下雨"
+        case .storm: return "雷雨"
+        case .snow: return "下雪"
+        case .fog: return "雾"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .clear: return "sun.max.fill"
+        case .partlyCloudy: return "cloud.sun.fill"
+        case .cloudy: return "cloud.fill"
+        case .rain: return "cloud.heavyrain.fill"
+        case .storm: return "cloud.bolt.rain.fill"
+        case .snow: return "cloud.snow.fill"
+        case .fog: return "cloud.fog.fill"
+        }
+    }
+
+    var isWet: Bool { self == .rain || self == .storm }
+}
+
+private struct RideWeatherSnapshot: Equatable {
+    var condition: RideWeatherCondition
+    var temperatureC: Double?
+    var windSpeedKmh: Double?
+    var ultravioletIndex: Double?
+    var airQualityIndex: Double?
+    /// Open-Meteo determines this from the vehicle's location, which is more
+    /// accurate than using the phone's clock when the two are in different time zones.
+    var reportedIsDay: Bool?
+    var fetchedAt: Date
+
+    /// Vehicle artwork follows the app's local day/night handoff. Do not let
+    /// a stale or location-based weather sunrise value override the visible
+    /// dashboard state: the supplied daytime assets must be shown from 06:00
+    /// through 18:59, including when the app is opened at 06:00.
+    var isDay: Bool {
+        NinebotDaylight.isDay()
+    }
+
+    static var fallback: RideWeatherSnapshot {
+        RideWeatherSnapshot(
+            condition: .partlyCloudy,
+            temperatureC: nil,
+            windSpeedKmh: nil,
+            ultravioletIndex: nil,
+            airQualityIndex: nil,
+            reportedIsDay: nil,
+            fetchedAt: Date()
+        )
+    }
+}
+
+private final class RideWeatherProvider: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published private(set) var snapshot = RideWeatherSnapshot.fallback
+
+    private let locationManager = CLLocationManager()
+    private var latestPhoneLocation: CLLocation?
+    private var locationContinuation: CheckedContinuation<CLLocation?, Never>?
+    private var lastCoordinate: CLLocationCoordinate2D?
+    private var lastFetchedAt: Date?
+
+    override init() {
+        super.init()
+        locationManager.delegate = self
+        locationManager.desiredAccuracy = kCLLocationAccuracyKilometer
+    }
+
+    func refresh(vehicleLatitude: Double?, vehicleLongitude: Double?) async {
+        let coordinate: CLLocationCoordinate2D?
+        if let vehicleLatitude, let vehicleLongitude,
+           abs(vehicleLatitude) <= 90, abs(vehicleLongitude) <= 180 {
+            coordinate = CLLocationCoordinate2D(latitude: vehicleLatitude, longitude: vehicleLongitude)
+        } else {
+            coordinate = await requestPhoneCoordinate()
+        }
+
+        guard let coordinate else {
+            await MainActor.run { self.snapshot = .fallback }
+            return
+        }
+
+        if let lastCoordinate,
+           let lastFetchedAt,
+           Date().timeIntervalSince(lastFetchedAt) < 300,
+           abs(lastCoordinate.latitude - coordinate.latitude) < 0.02,
+           abs(lastCoordinate.longitude - coordinate.longitude) < 0.02 {
+            return
+        }
+
+        do {
+            let weather = try await fetchWeather(coordinate: coordinate)
+            await MainActor.run {
+                self.snapshot = weather
+                self.lastCoordinate = coordinate
+                self.lastFetchedAt = Date()
+            }
+        } catch {
+            // Keep the last successful weather instead of blanking the scene while offline.
+            await MainActor.run {
+                if self.lastFetchedAt == nil { self.snapshot = .fallback }
             }
         }
-        .alert("算法预估", isPresented: $isShowingFallbackInfo) {
-            Button("知道了", role: .cancel) {}
-        } message: {
-            Text("由于样本量不足，为确保预估准确性已切换为默认算法")
+    }
+
+    private func requestPhoneCoordinate() async -> CLLocationCoordinate2D? {
+        if let latestPhoneLocation { return latestPhoneLocation.coordinate }
+        guard CLLocationManager.locationServicesEnabled() else { return nil }
+
+        switch locationManager.authorizationStatus {
+        case .notDetermined:
+            locationManager.requestWhenInUseAuthorization()
+        case .denied, .restricted:
+            return nil
+        default:
+            break
         }
+
+        return await withCheckedContinuation { continuation in
+            locationContinuation = continuation
+            locationManager.requestLocation()
+        }.map(\.coordinate)
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        switch manager.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            if locationContinuation != nil { manager.requestLocation() }
+        case .denied, .restricted:
+            locationContinuation?.resume(returning: nil)
+            locationContinuation = nil
+        default:
+            break
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        latestPhoneLocation = locations.last
+        locationContinuation?.resume(returning: locations.last)
+        locationContinuation = nil
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        locationContinuation?.resume(returning: nil)
+        locationContinuation = nil
+    }
+
+    private func fetchWeather(coordinate: CLLocationCoordinate2D) async throws -> RideWeatherSnapshot {
+        var components = URLComponents(string: "https://api.open-meteo.com/v1/forecast")!
+        components.queryItems = [
+            URLQueryItem(name: "latitude", value: String(format: "%.5f", coordinate.latitude)),
+            URLQueryItem(name: "longitude", value: String(format: "%.5f", coordinate.longitude)),
+            URLQueryItem(name: "current", value: "temperature_2m,weather_code,wind_speed_10m,uv_index,is_day"),
+            URLQueryItem(name: "timezone", value: "auto")
+        ]
+        guard let url = components.url else { throw URLError(.badURL) }
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard let httpResponse = response as? HTTPURLResponse,
+              (200..<300).contains(httpResponse.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        let payload = try JSONDecoder().decode(OpenMeteoWeatherResponse.self, from: data)
+        let current = payload.current
+        return RideWeatherSnapshot(
+            condition: RideWeatherCondition(code: current.weatherCode),
+            temperatureC: current.temperature,
+            windSpeedKmh: current.windSpeed,
+            ultravioletIndex: current.uvIndex,
+            airQualityIndex: await fetchAirQuality(coordinate: coordinate),
+            reportedIsDay: current.isDay.map { $0 != 0 },
+            fetchedAt: Date()
+        )
+    }
+
+    private func fetchAirQuality(coordinate: CLLocationCoordinate2D) async -> Double? {
+        var components = URLComponents(string: "https://air-quality-api.open-meteo.com/v1/air-quality")!
+        components.queryItems = [
+            URLQueryItem(name: "latitude", value: String(format: "%.5f", coordinate.latitude)),
+            URLQueryItem(name: "longitude", value: String(format: "%.5f", coordinate.longitude)),
+            URLQueryItem(name: "current", value: "us_aqi"),
+            URLQueryItem(name: "timezone", value: "auto")
+        ]
+        guard let url = components.url else { return nil }
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              let httpResponse = response as? HTTPURLResponse,
+              (200..<300).contains(httpResponse.statusCode),
+              let payload = try? JSONDecoder().decode(OpenMeteoAirQualityResponse.self, from: data) else {
+            return nil
+        }
+        return payload.current.usAqi
+    }
+}
+
+private struct OpenMeteoAirQualityResponse: Decodable {
+    var current: Current
+
+    struct Current: Decodable {
+        var usAqi: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case usAqi = "us_aqi"
+        }
+    }
+}
+
+private struct OpenMeteoWeatherResponse: Decodable {
+    var current: Current
+
+    struct Current: Decodable {
+        var temperature: Double?
+        var weatherCode: Int?
+        var windSpeed: Double?
+        var uvIndex: Double?
+        var isDay: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case temperature = "temperature_2m"
+            case weatherCode = "weather_code"
+            case windSpeed = "wind_speed_10m"
+            case uvIndex = "uv_index"
+            case isDay = "is_day"
+        }
+    }
+}
+
+private extension RideWeatherCondition {
+    init(code: Int?) {
+        switch code ?? -1 {
+        case 0: self = .clear
+        case 1...3: self = code == 1 ? .partlyCloudy : .cloudy
+        case 45, 48: self = .fog
+        case 51...67, 80...82: self = .rain
+        case 71...77, 85...86: self = .snow
+        case 95...99: self = .storm
+        default: self = .partlyCloudy
+        }
+    }
+}
+
+
+private struct WeatherCloudLayer: View {
+    var size: CGSize
+    var phase: TimeInterval
+    var dense: Bool
+
+    var body: some View {
+        HStack(spacing: size.width * 0.04) {
+            ForEach(0..<3, id: \.self) { index in
+                HStack(spacing: -size.width * 0.035) {
+                    Circle().fill(.white.opacity(dense ? 0.22 : 0.16)).frame(width: size.width * 0.16)
+                    Circle().fill(.white.opacity(dense ? 0.28 : 0.20)).frame(width: size.width * 0.22)
+                    Circle().fill(.white.opacity(dense ? 0.18 : 0.14)).frame(width: size.width * 0.13)
+                }
+                .offset(x: CGFloat(sin(phase * 0.12 + Double(index))) * 8, y: CGFloat(index % 2) * 12)
+            }
+        }
+        .blur(radius: 2)
+        .offset(x: -size.width * 0.12, y: -size.height * 0.27)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct WeatherRainLayer: View {
+    var size: CGSize
+    var phase: TimeInterval
+
+    var body: some View {
+        ForEach(0..<22, id: \.self) { index in
+            let progress = (phase * 0.65 + Double(index) * 0.077).truncatingRemainder(dividingBy: 1)
+            Capsule()
+                .fill(.white.opacity(0.16 + Double(index % 3) * 0.05))
+                .frame(width: 1.2, height: size.height * (0.035 + CGFloat(index % 4) * 0.008))
+                .rotationEffect(.degrees(12))
+                .offset(
+                    x: size.width * (-0.48 + CGFloat(index % 11) * 0.095),
+                    y: size.height * (-0.28 + CGFloat(progress) * 0.76)
+                )
+        }
+        .allowsHitTesting(false)
+    }
+}
+private struct RideWeatherCard: View {
+    var snapshot: RideWeatherSnapshot
+    var width: CGFloat = 126
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 7) {
+                Image(systemName: snapshot.condition.systemImage)
+                    .symbolRenderingMode(.multicolor)
+                    .font(.system(size: snapshot.condition.isWet ? 24 : 17, weight: .semibold))
+                    .foregroundStyle(snapshot.condition.isWet ? Color.cyan : Color.white)
+                    .frame(width: 28, height: 28)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("实时天气")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.64))
+                    Text(snapshot.condition.title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+
+                Spacer(minLength: 3)
+
+                if !snapshot.condition.isWet {
+                    Image(systemName: snapshot.isDay ? "sun.max.fill" : "moon.fill")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(snapshot.isDay ? Color.yellow : Color.orange.opacity(0.9))
+                }
+            }
+
+            HStack(spacing: 6) {
+                weatherPill("thermometer.medium", snapshot.temperatureC.map { "\(Int($0.rounded()))°" } ?? "--")
+                weatherPill("wind", snapshot.windSpeedKmh.map { String(format: "%.0f", $0) } ?? "--")
+            }
+
+            HStack(spacing: 4) {
+                Image(systemName: "aqi.medium")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(aqiColor(snapshot.airQualityIndex))
+                Text("空气 \(snapshot.airQualityIndex.map { "\(aqiLabel($0)) \(Int($0.rounded()))" } ?? "--")")
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.80))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 10)
+        .frame(width: width)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .background(Color.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).stroke(.white.opacity(0.18), lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.28), radius: 14, x: 0, y: 7)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("天气 \(snapshot.condition.title)，气温 \(snapshot.temperatureC.map { String(format: "%.0f", $0) } ?? "未知") 度，风速 \(snapshot.windSpeedKmh.map { String(format: "%.0f", $0) } ?? "未知") 公里每小时，空气质量 \(snapshot.airQualityIndex.map { String(format: "%.0f", $0) } ?? "未知")")
+    }
+
+    private func weatherPill(_ image: String, _ value: String) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: image)
+                .font(.system(size: 10, weight: .semibold))
+            Text(value)
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+        }
+        .foregroundStyle(.white.opacity(0.88))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(.white.opacity(0.10), in: Capsule())
+    }
+}
+
+private func aqiLabel(_ value: Double) -> String {
+    switch value {
+    case ..<51: return "优"
+    case ..<101: return "良"
+    case ..<151: return "轻度"
+    case ..<201: return "中度"
+    case ..<301: return "重度"
+    default: return "严重"
+    }
+}
+
+private func aqiColor(_ value: Double?) -> Color {
+    guard let value else { return .white.opacity(0.75) }
+    switch value {
+    case ..<51: return Color.green
+    case ..<101: return Color.yellow
+    case ..<151: return Color.orange
+    default: return Color.red.opacity(0.88)
+    }
+}
+
+private struct VehicleMotionScene: View {
+    var snapshot: NinebotVehicleSnapshot
+    var previewMode: VehicleMotionSceneMode? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var weatherProvider = RideWeatherProvider()
+
+    private var mode: VehicleMotionSceneMode {
+        previewMode ?? VehicleMotionSceneMode.actualMode(for: snapshot)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            Group {
+                if reduceMotion || mode != .riding {
+                    // Charging deliberately remains static. This once-per-minute
+                    // redraw is only for the clock-driven day/night handoff; it does
+                    // not introduce continuous animation or refresh vehicle data.
+                    TimelineView(.periodic(from: .now, by: 60)) { _ in
+                        scene(size: proxy.size, phase: 0)
+                    }
+                } else {
+                    TimelineView(.animation(minimumInterval: 1.0 / 15.0)) { timeline in
+                        scene(size: proxy.size, phase: timeline.date.timeIntervalSinceReferenceDate)
+                    }
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .animation(.spring(response: 0.48, dampingFraction: 0.88), value: mode)
+        }
+        .clipped()
+        .task(id: weatherLocationKey) {
+            await weatherProvider.refresh(vehicleLatitude: snapshot.state.latitude, vehicleLongitude: snapshot.state.longitude)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(sceneAccessibilityLabel)
+    }
+
+    @ViewBuilder
+    private func scene(size: CGSize, phase: TimeInterval) -> some View {
+        Group {
+            switch mode {
+            case .parked:
+                VehicleParkedScene(snapshot: snapshot, weather: weatherProvider.snapshot, size: size, phase: phase, isPreview: previewMode != nil)
+            case .riding:
+                VehicleRidingScene(snapshot: snapshot, weather: weatherProvider.snapshot, size: size, phase: phase, isPreview: previewMode != nil)
+            case .charging:
+                VehicleChargingScene(snapshot: snapshot, weather: weatherProvider.snapshot, size: size, isPreview: previewMode != nil)
+            }
+        }
+        .id(mode)
+        .transition(reduceMotion ? .opacity : .asymmetric(
+            insertion: .modifier(active: VehicleSceneFlip(angle: 68), identity: VehicleSceneFlip(angle: 0)),
+            removal: .modifier(active: VehicleSceneFlip(angle: -68), identity: VehicleSceneFlip(angle: 0))
+        ).combined(with: .opacity))
+    }
+
+    private var weatherLocationKey: String {
+        if let latitude = snapshot.state.latitude, let longitude = snapshot.state.longitude {
+            return "vehicle-\(latitude)-\(longitude)"
+        }
+        return "phone-location"
+    }
+
+    private var sceneAccessibilityLabel: String {
+        if previewMode != nil { return "车辆状态场景预览：\(mode.title)，实际车辆状态保持不变" }
+        switch mode {
+        case .parked: return snapshot.state.isPoweredOn == true ? "车辆已停稳，已上电" : "车辆已停稳"
+        case .riding: return "车辆骑行中，实时车辆数据已更新"
+        case .charging: return "车辆充电中，电量 \(snapshot.state.batteryText)，充电功率 \(snapshot.state.chargingPowerText)"
+        }
+    }
+}
+
+private struct VehicleSceneFlip: ViewModifier, Animatable {
+    var angle: Double
+    var animatableData: Double {
+        get { angle }
+        set { angle = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.72)
+    }
+}
+
+private enum VehicleSceneBackdropStyle: Equatable {
+    case parked
+    case riding
+}
+
+private struct VehicleSceneBackdrop: View {
+    var size: CGSize
+    var phase: TimeInterval
+    var style: VehicleSceneBackdropStyle
+    var weather: RideWeatherSnapshot
+
+    var body: some View {
+        ZStack {
+            UrbanPhotoBackdrop(isDay: weather.isDay, condition: weather.condition, style: style, size: size, phase: phase)
+            RoadPerspectiveLayer(size: size, phase: phase, animates: style == .riding)
+            UrbanStreetLamp(size: size, isDay: weather.isDay)
+            if !weather.isDay { NightAtmosphere(size: size, phase: phase) }
+            if weather.condition.isWet { RainLayer(size: size, phase: phase) }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+    }
+}
+
+private struct UrbanPhotoBackdrop: View {
+    var isDay: Bool
+    var condition: RideWeatherCondition
+    var style: VehicleSceneBackdropStyle
+    var size: CGSize
+    var phase: TimeInterval
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            LinearGradient(
+                colors: skyColors,
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
+            // Cloud coverage is intentionally tied to the exact “多云” condition.
+            // Overcast and wet weather use a muted sky/rain layer instead.
+            if condition == .partlyCloudy {
+                CloudBank(size: size, phase: phase, isDay: isDay)
+                    .opacity(isDay ? 0.42 : 0.24)
+            }
+
+            CityHorizonGlow(size: size, isDay: isDay)
+            ModernCitySkyline(size: size, isDay: isDay, isRiding: style == .riding, phase: phase)
+                .offset(y: -size.height * 0.03)
+
+            Rectangle()
+                .fill(
+                    LinearGradient(
+                        colors: [.clear, Color.black.opacity(isDay ? 0.16 : 0.52)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .frame(height: size.height * 0.46)
+        }
+    }
+
+    private var skyColors: [Color] {
+        if isDay {
+            switch condition {
+            case .cloudy, .fog:
+                return [Color(red: 0.48, green: 0.55, blue: 0.61), Color(red: 0.65, green: 0.69, blue: 0.70), Color(red: 0.31, green: 0.36, blue: 0.38)]
+            case .rain, .storm:
+                return [Color(red: 0.22, green: 0.30, blue: 0.38), Color(red: 0.38, green: 0.45, blue: 0.49), Color(red: 0.23, green: 0.28, blue: 0.30)]
+            default:
+                return [Color(red: 0.31, green: 0.55, blue: 0.77), Color(red: 0.68, green: 0.78, blue: 0.82), Color(red: 0.28, green: 0.35, blue: 0.38)]
+            }
+        }
+        return [Color(red: 0.004, green: 0.012, blue: 0.035), Color(red: 0.015, green: 0.055, blue: 0.115), Color(red: 0.055, green: 0.095, blue: 0.130)]
+    }
+}
+
+/// A deliberately sparse office skyline. Six towers with different silhouettes
+/// read as a real business district while leaving negative space around the car.
+private struct ModernCitySkyline: View {
+    private struct Tower: Identifiable {
+        let id: Int
+        let x: CGFloat
+        let width: CGFloat
+        let height: CGFloat
+        let windowColumns: Int
+        let windowRows: Int
+        let crown: ModernOfficeTower.Crown
+    }
+
+    var size: CGSize
+    var isDay: Bool
+    var isRiding: Bool
+    var phase: TimeInterval
+
+    private let towers: [Tower] = [
+        Tower(id: 0, x: 0.08, width: 0.13, height: 0.23, windowColumns: 3, windowRows: 5, crown: .flat),
+        Tower(id: 1, x: 0.24, width: 0.17, height: 0.35, windowColumns: 4, windowRows: 8, crown: .stepped),
+        Tower(id: 2, x: 0.43, width: 0.15, height: 0.27, windowColumns: 3, windowRows: 6, crown: .sloped),
+        Tower(id: 3, x: 0.61, width: 0.20, height: 0.43, windowColumns: 5, windowRows: 10, crown: .flat),
+        Tower(id: 4, x: 0.80, width: 0.14, height: 0.30, windowColumns: 3, windowRows: 7, crown: .antenna),
+        Tower(id: 5, x: 0.94, width: 0.10, height: 0.20, windowColumns: 2, windowRows: 4, crown: .sloped)
+    ]
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(towers) { tower in
+                let towerHeight = size.height * tower.height
+                ModernOfficeTower(
+                    index: tower.id,
+                    isDay: isDay,
+                    width: size.width * tower.width,
+                    height: towerHeight,
+                    windowColumns: tower.windowColumns,
+                    windowRows: tower.windowRows,
+                    crown: tower.crown
+                )
+                .position(
+                    x: size.width * tower.x,
+                    y: size.height * 0.70 - towerHeight / 2
+                )
+            }
+        }
+        // The parallax is kept below one point: the scene reads as motion without
+        // smearing the window detail or competing with the live vehicle data.
+        .offset(x: isRiding ? CGFloat(sin(phase * 0.35)) * 0.8 : 0)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct ModernOfficeTower: View {
+    enum Crown {
+        case flat
+        case stepped
+        case sloped
+        case antenna
+    }
+
+    var index: Int
+    var isDay: Bool
+    var width: CGFloat
+    var height: CGFloat
+    var windowColumns: Int
+    var windowRows: Int
+    var crown: Crown
+
+    var body: some View {
+        VStack(spacing: 0) {
+            crownView
+                .frame(height: crown == .flat ? 2 : max(7, height * 0.055))
+
+            RoundedRectangle(cornerRadius: min(5, width * 0.08), style: .continuous)
+                .fill(facade)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(.white.opacity(isDay ? 0.12 : 0.035))
+                        .frame(width: max(2, width * 0.08))
+                }
+                .overlay {
+                    WindowGrid(
+                        index: index,
+                        isDay: isDay,
+                        columns: windowColumns,
+                        rows: windowRows,
+                        width: width,
+                        height: height
+                    )
+                    .padding(.horizontal, max(5, width * 0.12))
+                    .padding(.vertical, max(8, height * 0.065))
+                }
+        }
+        .frame(width: width, height: height, alignment: .bottom)
+        .clipShape(RoundedRectangle(cornerRadius: min(5, width * 0.08), style: .continuous))
+        .shadow(color: .black.opacity(isDay ? 0.14 : 0.46), radius: 8, x: 0, y: 5)
+    }
+
+    @ViewBuilder
+    private var crownView: some View {
+        switch crown {
+        case .flat:
+            Color.clear
+        case .stepped:
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(facade.opacity(0.93))
+                .frame(width: width * 0.62)
+        case .sloped:
+            Triangle()
+                .fill(facade.opacity(0.96))
+                .frame(width: width * 0.72)
+        case .antenna:
+            VStack(spacing: 0) {
+                Capsule().fill(.white.opacity(isDay ? 0.45 : 0.75)).frame(width: 1.5, height: max(5, height * 0.035))
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(facade.opacity(0.96))
+                    .frame(width: width * 0.48, height: max(3, height * 0.018))
+            }
+        }
+    }
+
+    private var facade: LinearGradient {
+        LinearGradient(
+            colors: isDay
+                ? [Color(red: 0.28, green: 0.40, blue: 0.48), Color(red: 0.12, green: 0.19, blue: 0.25)]
+                : [Color(red: 0.018, green: 0.040, blue: 0.075), Color(red: 0.004, green: 0.011, blue: 0.027)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+}
+
+private struct WindowGrid: View {
+    var index: Int
+    var isDay: Bool
+    var columns: Int
+    var rows: Int
+    var width: CGFloat
+    var height: CGFloat
+
+    var body: some View {
+        GeometryReader { proxy in
+            let columnSpacing = max(2, width * 0.045)
+            let windowWidth = max(1.5, (proxy.size.width - columnSpacing * CGFloat(columns - 1)) / CGFloat(columns))
+            let rowSpacing = max(2.5, height * 0.014)
+
+            VStack(spacing: rowSpacing) {
+                ForEach(0..<rows, id: \.self) { row in
+                    HStack(spacing: columnSpacing) {
+                        ForEach(0..<columns, id: \.self) { column in
+                            RoundedRectangle(cornerRadius: 0.8, style: .continuous)
+                                .fill(windowColor(row: row, column: column))
+                                .frame(width: windowWidth, height: max(1.5, height * 0.010))
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        }
+    }
+
+    private func windowColor(row: Int, column: Int) -> Color {
+        let pattern = (row * 7 + column * 3 + index * 5) % 9
+        if isDay {
+            return pattern == 0 ? Color.white.opacity(0.62) : Color(red: 0.57, green: 0.78, blue: 0.89).opacity(0.32)
+        }
+        return pattern == 0 || pattern == 4 ? Color(red: 1.0, green: 0.69, blue: 0.34).opacity(0.92) : Color(red: 0.33, green: 0.56, blue: 0.82).opacity(0.22)
+    }
+}
+
+private struct Triangle: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.midX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+private struct CityHorizonGlow: View {
+    var size: CGSize
+    var isDay: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(isDay ? Color.white.opacity(0.13) : Color.blue.opacity(0.08)).frame(height: 1)
+            Rectangle().fill(isDay ? Color(red: 0.19, green: 0.33, blue: 0.39).opacity(0.18) : Color.blue.opacity(0.16)).frame(height: size.height * 0.065)
+            Rectangle().fill(Color.black.opacity(isDay ? 0.10 : 0.28)).frame(height: size.height * 0.025)
+        }
+        .frame(maxWidth: .infinity)
+        .offset(y: -size.height * 0.285)
+    }
+}
+
+private struct CloudBank: View {
+    var size: CGSize
+    var phase: TimeInterval
+    var isDay: Bool
+
+    var body: some View {
+        HStack(spacing: -size.width * 0.06) {
+            ForEach(0..<5, id: \.self) { index in
+                Ellipse()
+                    .fill(isDay ? Color.white.opacity(0.16) : Color.white.opacity(0.05))
+                    .frame(width: size.width * (0.18 + CGFloat(index % 2) * 0.08), height: size.height * (0.08 + CGFloat(index % 3) * 0.018))
+                    .blur(radius: 10)
+            }
+        }
+        .offset(x: CGFloat(sin(phase * 0.08)) * 14, y: -size.height * 0.68)
+    }
+}
+
+private struct NightAtmosphere: View {
+    var size: CGSize
+    var phase: TimeInterval
+
+    var body: some View {
+        ZStack {
+            ForEach(0..<14, id: \.self) { index in
+                Circle()
+                    .fill(Color.white.opacity(0.20 + Double(index % 3) * 0.08))
+                    .frame(width: index % 4 == 0 ? 2.4 : 1.3, height: index % 4 == 0 ? 2.4 : 1.3)
+                    .position(x: size.width * (0.04 + CGFloat((index * 17) % 92) / 100), y: size.height * (0.06 + CGFloat((index * 13) % 40) / 100))
+            }
+            Circle()
+                .fill(Color.orange.opacity(0.30))
+                .frame(width: size.height * 0.11)
+                .blur(radius: 13)
+                .offset(x: size.width * 0.34, y: -size.height * 0.34)
+            Circle()
+                .fill(Color(red: 0.90, green: 0.93, blue: 0.98).opacity(0.88))
+                .frame(width: size.height * 0.075)
+                .offset(x: size.width * 0.34, y: -size.height * 0.34)
+                .scaleEffect(1 + CGFloat(sin(phase * 0.18)) * 0.02)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct UrbanStreetLamp: View {
+    var size: CGSize
+    var isDay: Bool
+
+    var body: some View {
+        let poleX = size.width * 0.88
+        let lampX = size.width * 0.80
+        let lampY = size.height * 0.43
+
+        ZStack {
+            if !isDay {
+                Circle()
+                    .fill(Color.orange.opacity(0.18))
+                    .frame(width: size.width * 0.19, height: size.height * 0.19)
+                    .blur(radius: 15)
+                    .position(x: lampX, y: lampY + 6)
+                Circle()
+                    .fill(Color.yellow.opacity(0.16))
+                    .frame(width: size.width * 0.10, height: size.height * 0.11)
+                    .blur(radius: 6)
+                    .position(x: lampX, y: lampY + 4)
+            }
+
+            Capsule()
+                .fill(LinearGradient(colors: [.black.opacity(0.84), .white.opacity(isDay ? 0.20 : 0.12), .black.opacity(0.82)], startPoint: .leading, endPoint: .trailing))
+                .frame(width: max(3, size.width * 0.009), height: size.height * 0.38)
+                .position(x: poleX, y: size.height * 0.61)
+
+            Capsule()
+                .fill(Color.black.opacity(0.82))
+                .frame(width: size.width * 0.105, height: max(3, size.height * 0.010))
+                .position(x: (poleX + lampX) / 2, y: lampY - 2)
+
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(isDay ? Color(red: 0.17, green: 0.20, blue: 0.21) : Color(red: 1.0, green: 0.72, blue: 0.31))
+                .frame(width: size.width * 0.052, height: max(6, size.height * 0.020))
+                .shadow(color: isDay ? .clear : Color.orange.opacity(0.95), radius: 7)
+                .position(x: lampX, y: lampY + 2)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct RoadPerspectiveLayer: View {
+    var size: CGSize
+    var phase: TimeInterval
+    var animates: Bool
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Rectangle()
+                .fill(LinearGradient(colors: [Color(red: 0.06, green: 0.075, blue: 0.09), Color.black.opacity(0.96)], startPoint: .top, endPoint: .bottom))
+                .frame(height: size.height * 0.38)
+                .offset(y: size.height * 0.67)
+
+            Rectangle()
+                .fill(Color.white.opacity(0.14))
+                .frame(height: 1)
+                .offset(y: size.height * 0.67)
+
+            ForEach(0..<3, id: \.self) { row in
+                ForEach(0..<6, id: \.self) { column in
+                    PerspectiveDash(size: size, phase: phase, animates: animates, row: row, column: column)
+                }
+            }
+
+            if animates {
+                ForEach(0..<8, id: \.self) { index in
+                    MotionStreak(size: size, phase: phase, index: index)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct PerspectiveDash: View {
+    var size: CGSize
+    var phase: TimeInterval
+    var animates: Bool
+    var row: Int
+    var column: Int
+
+    var body: some View {
+        let dashWidth = size.width * (0.060 + CGFloat(row) * 0.022)
+        let gap = size.width * (0.15 + CGFloat(row) * 0.025)
+        let trackWidth = dashWidth + gap
+        // TranslateX-equivalent, repeated by exactly one segment pitch so the
+        // road markings return to the same visual arrangement without a jump.
+        let scroll = animates
+            ? CGFloat((phase * 36).truncatingRemainder(dividingBy: Double(trackWidth)))
+            : 0
+        return RoundedRectangle(cornerRadius: 2, style: .continuous)
+            .fill(Color.white.opacity(0.80 - Double(row) * 0.08))
+            .frame(width: dashWidth, height: max(3, size.height * (0.008 + CGFloat(row) * 0.003)))
+            .position(
+                x: -trackWidth + CGFloat(column) * trackWidth + scroll,
+                y: size.height * (0.75 + CGFloat(row) * 0.09)
+            )
+    }
+}
+
+private struct MotionStreak: View {
+    var size: CGSize
+    var phase: TimeInterval
+    var index: Int
+
+    var body: some View {
+        let widthFactor: CGFloat = 0.04 + CGFloat(index % 4) * 0.018
+        let width: CGFloat = size.width * widthFactor
+        let opacity: Double = 0.09 + Double(index % 3) * 0.04
+        let normalizedIndex: CGFloat = CGFloat((index * 49) % 120) / 100.0
+        let phaseOffset: CGFloat = CGFloat((phase * 44).truncatingRemainder(dividingBy: 80))
+        let x: CGFloat = -size.width * 0.45 + normalizedIndex * size.width + phaseOffset
+        let y: CGFloat = size.height * (0.59 + CGFloat(index % 4) * 0.06)
+        return Capsule()
+            .fill(Color.white.opacity(opacity))
+            .frame(width: width, height: 2)
+            .offset(x: x, y: y)
+    }
+}
+
+private struct RainLayer: View {
+    var size: CGSize
+    var phase: TimeInterval
+
+    var body: some View {
+        ForEach(0..<26, id: \.self) { index in
+            let progress = (phase * 0.72 + Double(index) * 0.17).truncatingRemainder(dividingBy: 1)
+            Capsule()
+                .fill(Color.white.opacity(0.12))
+                .frame(width: 1, height: size.height * 0.035)
+                .rotationEffect(.degrees(14))
+                .position(x: size.width * (0.02 + CGFloat((index * 29) % 96) / 100), y: -size.height * 0.05 + size.height * CGFloat(progress) * 0.8)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct VehicleGlassCard<Content: View>: View {
+    var content: Content
+
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
+
+    var body: some View {
+        content
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+            .background(Color.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).stroke(.white.opacity(0.17), lineWidth: 0.8))
+            .shadow(color: .black.opacity(0.22), radius: 14, x: 0, y: 8)
+    }
+}
+
+private struct VehicleSceneHeader: View {
+    var title: String
+    var subtitle: String?
+    var tint: Color = .white
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 9) {
+                Text(title)
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                Circle()
+                    .fill(tint)
+                    .frame(width: 8, height: 8)
+                    .shadow(color: tint.opacity(0.9), radius: 7)
+            }
+            if let subtitle {
+                Text(subtitle)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.67))
+            }
+            Capsule()
+                .fill(tint)
+                .frame(width: 42, height: 4)
+                .shadow(color: tint.opacity(0.55), radius: 5)
+        }
+    }
+}
+
+private struct VehicleParkedScene: View {
+    var snapshot: NinebotVehicleSnapshot
+    var weather: RideWeatherSnapshot
+    var size: CGSize
+    var phase: TimeInterval
+    var isPreview = false
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            VehicleSceneBackdrop(size: size, phase: phase, style: .parked, weather: weather)
+
+            VehicleSceneHeader(
+                title: "车辆已停稳",
+                subtitle: isPreview ? "场景预览 · 实际车况不变" : (snapshot.state.isPoweredOn == true ? "已上电 · 车辆状态正常" : "已锁定 · 等待下一次刷新"),
+                tint: snapshot.state.isPoweredOn == true ? Color.teslaGreen : .white
+            )
+            .padding(.leading, 20)
+            .padding(.top, 22)
+
+            RideWeatherCard(snapshot: weather, width: min(size.width * 0.36, 132))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.top, 17)
+                .padding(.trailing, 15)
+
+            Ellipse()
+                .fill(Color.black.opacity(0.38))
+                .frame(width: size.width * 0.56, height: size.height * 0.065)
+                .blur(radius: 9)
+                .offset(x: size.width * 0.12, y: size.height * 0.82)
+
+            VehicleImage(urlString: snapshot.vehicle.imageURLString, sn: snapshot.vehicle.sn, size: min(size.width * 0.76, 285), showsBackground: false)
+                .shadow(color: .black.opacity(0.42), radius: 15, x: 0, y: 10)
+                .position(x: size.width * 0.50, y: size.height * 0.70)
+
+        }
+        .frame(width: size.width, height: size.height)
+    }
+}
+
+private struct RidingWindLayer: View {
+    var size: CGSize
+    var phase: TimeInterval
+    var windSpeedKmh: Double?
+
+    private var intensity: CGFloat {
+        min(max(CGFloat(windSpeedKmh ?? 18) / 42, 0.45), 1)
+    }
+
+    var body: some View {
+        ForEach(0..<12, id: \.self) { index in
+            let progress = (phase * (0.38 + Double(index % 3) * 0.06) + Double(index) * 0.137)
+                .truncatingRemainder(dividingBy: 1)
+            let length = size.width * (0.075 + CGFloat(index % 4) * 0.022) * intensity
+            let y = size.height * (0.24 + CGFloat((index * 37) % 62) / 100)
+
+            Capsule()
+                .fill(.white.opacity(0.10 + Double(index % 3) * 0.045))
+                .frame(width: length, height: index.isMultiple(of: 3) ? 1.5 : 1)
+                .rotationEffect(.degrees(-7))
+                .offset(
+                    x: size.width * (-0.58 + CGFloat(progress) * 1.28),
+                    y: y
+                )
+        }
+        .blur(radius: 0.15)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct VehicleRidingScene: View {
+    var snapshot: NinebotVehicleSnapshot
+    var weather: RideWeatherSnapshot
+    var size: CGSize
+    var phase: TimeInterval
+    var isPreview = false
+
+    var body: some View {
+        // State indication rather than decoration: small transform-only motion
+        // makes a moving vehicle legible without disturbing readable data.
+        let bob = CGFloat(sin(phase * 6.2)) * 1.5
+        let drift = CGFloat(sin(phase * 1.7)) * 2.0
+
+        return ZStack(alignment: .topLeading) {
+            VehicleSceneBackdrop(size: size, phase: phase, style: .riding, weather: weather)
+
+            VehicleSceneHeader(title: "骑行中", subtitle: isPreview ? "动态场景预览 · 实际车况不变" : "实时车辆数据", tint: Color.teslaGreen)
+                .padding(.leading, 20)
+                .padding(.top, 18)
+
+            RidingWindLayer(size: size, phase: phase, windSpeedKmh: weather.windSpeedKmh)
+                .padding(.top, size.height * 0.06)
+
+            // Keep live weather visible without competing with the riding state.
+            RideWeatherCard(snapshot: weather, width: min(size.width * 0.37, 132))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.top, 17)
+                .padding(.trailing, 14)
+
+            Ellipse()
+                .fill(Color.black.opacity(0.42))
+                .frame(width: size.width * 0.55, height: size.height * 0.065)
+                .blur(radius: 8)
+                .offset(x: size.width * 0.23, y: size.height * 0.83)
+
+            VehicleImage(
+                urlString: snapshot.vehicle.imageURLString,
+                sn: snapshot.vehicle.sn,
+                size: min(size.width * 0.69, 278),
+                showsBackground: false
+            )
+            .shadow(color: .black.opacity(0.45), radius: 14, x: 0, y: 10)
+            .offset(x: size.width * 0.17 + drift, y: size.height * 0.28 + bob)
+        }
+        .frame(width: size.width, height: size.height)
+    }
+}
+
+private struct VehicleChargingScene: View {
+    var snapshot: NinebotVehicleSnapshot
+    var weather: RideWeatherSnapshot
+    var size: CGSize
+    var isPreview = false
+
+    var body: some View {
+        // The vehicle itself always comes from the official vehicle interface.
+        // The scene deliberately contains no second vehicle, road markings, or
+        // cable crossing the bike so the wallbox is unmistakably separate.
+        ZStack(alignment: .topLeading) {
+            ChargingVillaBackyardBackdrop(size: size, isDay: weather.isDay)
+
+            VehicleSceneHeader(
+                title: "正在充电",
+                subtitle: isPreview ? "充电场景预览 · 实际车况不变" : "预计约 \(snapshot.state.estimatedFullChargeTimeText) 充满 · \(snapshot.state.estimatedFullChargeClockText)",
+                tint: Color.teslaGreen
+            )
+            .padding(.leading, 20)
+            .padding(.top, 22)
+
+            RideWeatherCard(snapshot: weather, width: min(size.width * 0.31, 116))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.top, 17)
+                .padding(.trailing, 15)
+
+            // The wallbox stays on the far-right exterior wall. Its one clean
+            // cable runs behind the vehicle and reaches the rear-side charge
+            // port, so it reads as connected without cutting across the bike.
+            ChargingWallboxConnectionCable(size: size, isDay: weather.isDay)
+            ChargingWallboxStation(size: size, isDay: weather.isDay)
+                .position(x: size.width * 0.865, y: size.height * 0.650)
+
+            // Contact shadows are aligned with the two tyres rather than
+            // placed as one distant oval. This visually seats the transparent
+            // official vehicle image on the patio instead of making it float.
+            ChargingVehicleContactShadows(size: size, isDay: weather.isDay)
+
+            VehicleImage(
+                urlString: snapshot.vehicle.imageURLString,
+                sn: snapshot.vehicle.sn,
+                size: min(size.width * 0.66, 258),
+                showsBackground: false
+            )
+            .shadow(color: .black.opacity(weather.isDay ? 0.18 : 0.34), radius: 7, x: 0, y: 5)
+            .position(x: size.width * 0.42, y: size.height * 0.725)
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+    }
+}
+
+private struct ChargingVehicleContactShadows: View {
+    var size: CGSize
+    var isDay: Bool
+
+    var body: some View {
+        ZStack {
+            Ellipse()
+                .fill(Color.black.opacity(isDay ? 0.25 : 0.44))
+                .frame(width: size.width * 0.17, height: size.height * 0.027)
+                .blur(radius: 4)
+                .position(x: size.width * 0.275, y: size.height * 0.902)
+
+            Ellipse()
+                .fill(Color.black.opacity(isDay ? 0.29 : 0.48))
+                .frame(width: size.width * 0.19, height: size.height * 0.029)
+                .blur(radius: 4)
+                .position(x: size.width * 0.555, y: size.height * 0.905)
+
+            Ellipse()
+                .fill(Color.black.opacity(isDay ? 0.11 : 0.20))
+                .frame(width: size.width * 0.47, height: size.height * 0.045)
+                .blur(radius: 10)
+                .position(x: size.width * 0.415, y: size.height * 0.913)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Real villa backyard photographs provide the charging scene. The source
+/// images contain no vehicle or charger so the official vehicle image and
+/// separate wallbox remain clear and never overlap.
+private struct ChargingVillaBackyardBackdrop: View {
+    var size: CGSize
+    var isDay: Bool
+
+    var body: some View {
+        ZStack {
+            Image(isDay ? "ChargingVillaDay" : "ChargingVillaNight")
+                .resizable()
+                .scaledToFill()
+                .frame(width: size.width, height: size.height)
+                .scaleEffect(isDay ? 1.14 : 1.10)
+                .clipped()
+
+            // Legibility treatment only: it preserves the photo and introduces
+            // no artificial road. Day has no added lights; the night photo
+            // contains naturally lit villa windows and garden lighting.
+            LinearGradient(
+                colors: [
+                    Color.black.opacity(isDay ? 0.28 : 0.40),
+                    .clear,
+                    Color.black.opacity(isDay ? 0.18 : 0.42)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
+            LinearGradient(
+                colors: [Color.black.opacity(0.10), .clear, Color.black.opacity(isDay ? 0.10 : 0.22)],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .accessibilityHidden(true)
+    }
+}
+
+/// One intentionally short cable: from the wallbox lower-left corner to the
+/// rear-side charging port. It is rendered before the official vehicle image,
+/// so the middle section correctly disappears behind the scooter body.
+private struct ChargingWallboxConnectionCable: View {
+    var size: CGSize
+    var isDay: Bool
+
+    var body: some View {
+        ZStack {
+            Path { path in
+                path.move(to: CGPoint(x: size.width * 0.812, y: size.height * 0.773))
+                path.addCurve(
+                    to: CGPoint(x: size.width * 0.642, y: size.height * 0.835),
+                    control1: CGPoint(x: size.width * 0.800, y: size.height * 0.820),
+                    control2: CGPoint(x: size.width * 0.710, y: size.height * 0.858)
+                )
+            }
+            .stroke(Color.black.opacity(isDay ? 0.76 : 0.88), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+
+            Path { path in
+                path.move(to: CGPoint(x: size.width * 0.812, y: size.height * 0.773))
+                path.addCurve(
+                    to: CGPoint(x: size.width * 0.642, y: size.height * 0.835),
+                    control1: CGPoint(x: size.width * 0.800, y: size.height * 0.820),
+                    control2: CGPoint(x: size.width * 0.710, y: size.height * 0.858)
+                )
+            }
+            .stroke(.white.opacity(isDay ? 0.14 : 0.08), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+
+            // Compact plug at the visible end; the actual port sits just under
+            // the rendered scooter so the connection feels physically correct.
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(Color.black.opacity(0.90))
+                .frame(width: 12, height: 7)
+                .rotationEffect(.degrees(-14))
+                .position(x: size.width * 0.642, y: size.height * 0.835)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// A clearly wall-mounted charging unit. It has no pole or ground base: the
+/// backing plate, small shadow, and cable origin are all located on the villa's
+/// right-side wall instead of overlapping the vehicle.
+private struct ChargingWallboxStation: View {
+    var size: CGSize
+    var isDay: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(Color.black.opacity(isDay ? 0.23 : 0.42))
+                .frame(width: size.width * 0.160, height: size.height * 0.255)
+                .offset(x: 4, y: 6)
+                .blur(radius: 5)
+
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color(red: 0.24, green: 0.27, blue: 0.29), Color(red: 0.055, green: 0.065, blue: 0.075)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .frame(width: size.width * 0.145, height: size.height * 0.235)
+                .overlay {
+                    VStack(spacing: 7) {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(Color.teslaGreen)
+                        Capsule()
+                            .fill(Color.teslaGreen.opacity(0.92))
+                            .frame(width: size.width * 0.058, height: 4)
+                        Text("CHARGE")
+                            .font(.system(size: 6, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.68))
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    Circle()
+                        .fill(Color.black.opacity(0.86))
+                        .frame(width: 13, height: 13)
+                        .overlay(Circle().stroke(.white.opacity(0.20), lineWidth: 1))
+                        .padding(8)
+                }
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(.white.opacity(0.18), lineWidth: 1))
+                .shadow(color: isDay ? .black.opacity(0.22) : Color.teslaGreen.opacity(0.33), radius: 8, y: 4)
+        }
+        .frame(width: size.width * 0.18, height: size.height * 0.29)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("壁挂式充电桩，已连接车辆")
+    }
+}
+
+private struct ChargingRoomWindow: View {
+    var size: CGSize
+    var isDay: Bool
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: isDay
+                    ? [Color(red: 0.35, green: 0.58, blue: 0.65), Color(red: 0.15, green: 0.29, blue: 0.31)]
+                    : [Color(red: 0.035, green: 0.10, blue: 0.13), Color(red: 0.015, green: 0.045, blue: 0.065)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
+            HStack(spacing: 0) {
+                Rectangle().fill(Color.black.opacity(0.54)).frame(width: 2)
+                Spacer()
+                Rectangle().fill(Color.black.opacity(0.54)).frame(width: 2)
+            }
+            .padding(5)
+
+            Rectangle().fill(Color.black.opacity(0.44)).frame(height: 2)
+
+            HStack(alignment: .bottom, spacing: 3) {
+                ForEach(0..<8, id: \.self) { index in
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(isDay ? Color(red: 0.16, green: 0.31, blue: 0.26).opacity(0.64) : Color(red: 0.04, green: 0.15, blue: 0.13).opacity(0.80))
+                        .frame(width: max(4, size.width * 0.018), height: size.height * (0.07 + CGFloat(index % 3) * 0.03))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .padding(10)
+        }
+        .overlay(Rectangle().stroke(Color.black.opacity(0.48), lineWidth: 3))
+    }
+}
+
+private struct ChargingRoomSofa: View {
+    var size: CGSize
+    var isDay: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isDay ? Color(red: 0.27, green: 0.24, blue: 0.22) : Color(red: 0.10, green: 0.075, blue: 0.06))
+                .frame(width: size.width * 0.31, height: size.height * 0.17)
+            HStack(spacing: 5) {
+                RoundedRectangle(cornerRadius: 5, style: .continuous).fill(isDay ? Color(red: 0.44, green: 0.37, blue: 0.31) : Color(red: 0.19, green: 0.13, blue: 0.09))
+                RoundedRectangle(cornerRadius: 5, style: .continuous).fill(isDay ? Color(red: 0.50, green: 0.42, blue: 0.34) : Color(red: 0.23, green: 0.15, blue: 0.10))
+            }
+            .frame(width: size.width * 0.24, height: size.height * 0.11)
+            .padding(.bottom, 7)
+        }
+        .shadow(color: .black.opacity(isDay ? 0.17 : 0.40), radius: 8, y: 5)
+    }
+}
+
+private struct ChargingRoomPlant: View {
+    var size: CGSize
+    var isDay: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(isDay ? Color(red: 0.34, green: 0.24, blue: 0.17) : Color(red: 0.16, green: 0.09, blue: 0.06))
+                .frame(width: size.width * 0.10, height: size.height * 0.12)
+            ForEach(0..<7, id: \.self) { index in
+                Capsule()
+                    .fill(isDay ? Color(red: 0.12, green: 0.28, blue: 0.18) : Color(red: 0.04, green: 0.13, blue: 0.08))
+                    .frame(width: 7, height: size.height * (0.10 + CGFloat(index % 3) * 0.035))
+                    .rotationEffect(.degrees(Double(index - 3) * 13))
+                    .offset(x: CGFloat(index - 3) * 5, y: -size.height * 0.10)
+            }
+        }
+    }
+}
+
+private struct ChargingRoomWallBox: View {
+    var size: CGSize
+    var isDay: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(LinearGradient(colors: [Color.black.opacity(0.74), Color.black.opacity(0.92)], startPoint: .top, endPoint: .bottom))
+                .frame(width: size.width * 0.105, height: size.height * 0.24)
+                .overlay {
+                    VStack(spacing: 7) {
+                        Image(systemName: "bolt.fill").font(.system(size: 13, weight: .bold)).foregroundStyle(Color.teslaGreen)
+                        Capsule().fill(Color.white.opacity(0.22)).frame(width: size.width * 0.045, height: 2)
+                    }
+                }
+                .shadow(color: isDay ? .black.opacity(0.22) : Color.teslaGreen.opacity(0.18), radius: 9)
+
+            Path { path in
+                path.move(to: CGPoint(x: size.width * 0.052, y: size.height * 0.10))
+                path.addCurve(
+                    to: CGPoint(x: size.width * 0.18, y: size.height * 0.42),
+                    control1: CGPoint(x: size.width * 0.03, y: size.height * 0.26),
+                    control2: CGPoint(x: size.width * 0.13, y: size.height * 0.33)
+                )
+            }
+            .stroke(Color.black.opacity(0.78), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+        }
+    }
+}
+
+private struct ChargingRoomNightLight: View {
+    var size: CGSize
+
+    var body: some View {
+        ZStack {
+            Capsule()
+                .fill(Color.orange.opacity(0.75))
+                .frame(width: size.width * 0.22, height: 3)
+                .blur(radius: 2)
+                .shadow(color: Color.orange.opacity(0.85), radius: 18)
+                .position(x: size.width * 0.23, y: size.height * 0.20)
+            Ellipse()
+                .fill(Color.orange.opacity(0.18))
+                .frame(width: size.width * 0.38, height: size.height * 0.32)
+                .blur(radius: 24)
+                .position(x: size.width * 0.26, y: size.height * 0.40)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct ChargingSceneCaption: View {
+    var state: NinebotVehicleState
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Rectangle()
+                .fill(Color.teslaGreen)
+                .frame(width: 3, height: 29)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("ENERGY FLOW ONLINE")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .tracking(0.9)
+                    .foregroundStyle(Color.teslaGreen)
+                Text("预计充满 · \(state.estimatedFullChargeClockText)")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.86))
+                    .lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("能量流已连接，预计 \(state.estimatedFullChargeClockText) 充满")
+    }
+}
+
+private struct ChargingTelemetryHUD: View {
+    var state: NinebotVehicleState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 7) {
+                ZStack {
+                    Circle()
+                        .stroke(.white.opacity(0.16), lineWidth: 4)
+                    Circle()
+                        .trim(from: 0, to: state.batteryFraction)
+                        .stroke(Color.teslaGreen, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color.teslaGreen)
+                }
+                .frame(width: 34, height: 34)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("当前电量")
+                        .font(.system(size: 8.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.64))
+                    Text(state.batteryText)
+                        .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                }
+            }
+
+            Rectangle()
+                .fill(Color.teslaGreen.opacity(0.78))
+                .frame(width: 34, height: 1.5)
+
+            HStack(spacing: 6) {
+                ChargingTelemetryValue(title: "预计", value: state.estimatedFullChargeClockText, icon: "clock")
+                Rectangle()
+                    .fill(.white.opacity(0.16))
+                    .frame(width: 0.5, height: 24)
+                ChargingTelemetryValue(title: "功率", value: state.chargingPowerText, icon: "bolt")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("当前电量 \(state.batteryText)，预计 \(state.estimatedFullChargeClockText) 充满，充电功率 \(state.chargingPowerText)")
+    }
+}
+
+private struct ChargingTelemetryValue: View {
+    var title: String
+    var value: String
+    var icon: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 7.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.61))
+                .lineLimit(1)
+            Text(value)
+                .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.48)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct ChargingStation: View {
+    var body: some View {
+        VStack(spacing: 5) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [Color(red: 0.06, green: 0.14, blue: 0.20), Color(red: 0.01, green: 0.035, blue: 0.065)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Color.cyan.opacity(0.58), lineWidth: 1)
+                    }
+
+                VStack(spacing: 7) {
+                    Text("NINE")
+                        .font(.system(size: 8, weight: .bold, design: .monospaced))
+                        .tracking(1.2)
+                        .foregroundStyle(.white.opacity(0.82))
+                    Text("CHARGE 01")
+                        .font(.system(size: 6.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Color.cyan.opacity(0.72))
+                    Rectangle()
+                        .fill(Color.black.opacity(0.48))
+                        .frame(height: 19)
+                        .overlay {
+                            HStack(spacing: 4) {
+                                Circle().fill(Color.teslaGreen).frame(width: 5, height: 5)
+                                Text("ONLINE")
+                                    .font(.system(size: 6, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(Color.teslaGreen)
+                            }
+                        }
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 19, weight: .bold))
+                        .foregroundStyle(Color.teslaGreen)
+                }
+                .padding(.horizontal, 5)
+            }
+            .frame(height: 118)
+
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color(red: 0.015, green: 0.028, blue: 0.045))
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(Color.teslaGreen.opacity(0.82))
+                        .frame(width: 3)
+                }
+                .frame(height: 76)
+
+            Capsule()
+                .fill(.black.opacity(0.72))
+                .frame(width: 54, height: 6)
+        }
+        .shadow(color: .black.opacity(0.38), radius: 10, x: -4, y: 7)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct StaticChargingCable: View {
+    var size: CGSize
+
+    var body: some View {
+        let chargerPort = CGPoint(x: size.width * 0.82, y: size.height * 0.57)
+        let batteryPort = CGPoint(x: size.width * 0.59, y: size.height * 0.70)
+        let control1 = CGPoint(x: size.width * 0.75, y: size.height * 0.80)
+        let control2 = CGPoint(x: size.width * 0.66, y: size.height * 0.59)
+
+        Path { path in
+            path.move(to: chargerPort)
+            path.addCurve(to: batteryPort, control1: control1, control2: control2)
+        }
+        .stroke(.black.opacity(0.82), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+        .overlay {
+            Path { path in
+                path.move(to: chargerPort)
+                path.addCurve(to: batteryPort, control1: control1, control2: control2)
+            }
+            .stroke(Color.teslaGreen.opacity(0.72), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
+        }
+        .frame(width: size.width, height: size.height)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -1877,181 +4075,12 @@ private struct StatusChip: View {
             .foregroundStyle(color)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(Color.teslaCardBackground)
+            .background(.thinMaterial, in: Capsule())
             .clipShape(Capsule())
             .overlay {
                 Capsule()
-                    .stroke(Color.black.opacity(0.06), lineWidth: 1)
+                    .stroke(Color.teslaHairline, lineWidth: 0.8)
             }
-    }
-}
-
-private struct VehicleHeroStatusStack: View {
-    var state: NinebotVehicleState
-
-    var body: some View {
-        StatusChip(
-            title: lockTitle,
-            systemImage: state.isLocked == true ? "lock.fill" : "lock.open.fill",
-            color: state.isLocked == true ? Color.teslaSecondaryText : .orange
-        )
-    }
-
-    private var lockTitle: String {
-        guard let isLocked = state.isLocked else { return "锁车未知" }
-        return isLocked ? "已上锁" : "已解锁"
-    }
-}
-
-private struct PowerOffWarningBanner: View {
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.headline.weight(.semibold))
-            VStack(alignment: .leading, spacing: 2) {
-                Text("车辆未上电")
-                    .font(.subheadline.weight(.semibold))
-                Text("当前处于未上电状态，请确认车辆状态后再操作")
-                    .font(.caption.weight(.medium))
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.82)
-            }
-            Spacer(minLength: 8)
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            LinearGradient(
-                colors: [Color.red.opacity(0.95), Color.orange.opacity(0.9)],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: Color.red.opacity(0.18), radius: 14, x: 0, y: 8)
-    }
-}
-
-private struct ChargingStatusView: View {
-    var state: NinebotVehicleState
-    @State private var isAnimating = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(Color.teslaGreen.opacity(0.16))
-                    ZStack {
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(Color.teslaGreen)
-                            .offset(y: isAnimating ? -1 : 1)
-                            .animation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true), value: isAnimating)
-                    }
-                    .frame(width: 22, height: 22)
-                    .clipped()
-                }
-                .frame(width: 34, height: 34)
-                .clipShape(Circle())
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("正在充电")
-                        .font(.subheadline.weight(.semibold))
-                    Text("约 \(state.estimatedFullChargeTimeText) 充满")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer()
-            }
-
-            if !metrics.isEmpty {
-                HStack(spacing: 8) {
-                    ForEach(metrics) { metric in
-                        ChargingMetricChip(metric: metric)
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .background(Color.teslaControlBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(alignment: .bottomLeading) {
-            GeometryReader { proxy in
-                Rectangle()
-                    .fill(
-                        LinearGradient(
-                            colors: [.clear, Color.teslaGreen.opacity(0.9), .clear],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .frame(width: proxy.size.width * 0.42, height: 2)
-                    .offset(x: isAnimating ? proxy.size.width : -proxy.size.width * 0.42)
-                    .animation(.linear(duration: 1.35).repeatForever(autoreverses: false), value: isAnimating)
-            }
-            .frame(height: 2)
-        }
-        .clipped()
-        .onAppear {
-            isAnimating = true
-        }
-    }
-
-    private var metrics: [ChargingMetric] {
-        [
-            state.chargingPower.map {
-                ChargingMetric(title: "功率", value: formatNumber($0, unit: " W", maximumFractionDigits: 0), systemImage: "bolt.fill")
-            },
-            state.batteryVoltage.map {
-                ChargingMetric(title: "电压", value: formatNumber($0, unit: " V", maximumFractionDigits: 1), systemImage: "bolt.batteryblock.fill")
-            },
-            state.batteryTemperature.map {
-                ChargingMetric(title: "温度", value: formatNumber($0, unit: "°C", maximumFractionDigits: 1), systemImage: "thermometer.medium")
-            }
-        ].compactMap { $0 }
-    }
-}
-
-private struct ChargingMetric: Identifiable {
-    var title: String
-    var value: String
-    var systemImage: String
-
-    var id: String {
-        title
-    }
-}
-
-private struct ChargingMetricChip: View {
-    var metric: ChargingMetric
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: metric.systemImage)
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(Color.teslaGreen)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(metric.value)
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(Color.teslaPrimaryText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-                Text(metric.title)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(Color.teslaSecondaryText)
-                    .lineLimit(1)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
-        .background(Color.teslaCardBackground.opacity(0.72))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
@@ -2075,17 +4104,19 @@ private struct ControlMetricPill: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
-        .background(Color.teslaControlBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.teslaHairline, lineWidth: 0.8)
+        }
     }
 }
 
 private struct VehicleLocationRideSummaryPanel: View {
     var snapshot: NinebotVehicleSnapshot
+    var history: [NinebotVehicleHistoryPoint]
     var resolvedAddress: String?
     var isLoading: Bool
-    var isCapturePrivacyEnabled: Bool
-    var isCapturePrivacyObscured: Bool
     var onOpenTrips: () -> Void
     var onRingBell: () -> Void
 
@@ -2095,14 +4126,12 @@ private struct VehicleLocationRideSummaryPanel: View {
                 snapshot: snapshot,
                 resolvedAddress: resolvedAddress,
                 isLoading: isLoading,
-                isCapturePrivacyEnabled: isCapturePrivacyEnabled,
-                isCapturePrivacyObscured: isCapturePrivacyObscured,
                 onRingBell: onRingBell
             )
             .frame(maxWidth: .infinity)
 
             Button(action: onOpenTrips) {
-                VehicleRideSummaryGroupCard(snapshot: snapshot)
+                VehicleRideSummaryGroupCard(snapshot: snapshot, history: history)
             }
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity)
@@ -2115,8 +4144,6 @@ private struct VehicleLocationSummaryCard: View {
     var snapshot: NinebotVehicleSnapshot
     var resolvedAddress: String?
     var isLoading: Bool
-    var isCapturePrivacyEnabled: Bool
-    var isCapturePrivacyObscured: Bool
     var onRingBell: () -> Void
 
     var body: some View {
@@ -2202,12 +4229,6 @@ private struct VehicleLocationSummaryCard: View {
                 topTrailingRadius: 18,
                 style: .continuous
             ))
-            .capturePrivacyProtected(
-                isEnabled: isCapturePrivacyEnabled,
-                isObscured: isCapturePrivacyObscured,
-                cornerRadius: 18,
-                message: "位置已隐藏"
-            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.teslaCardBackground)
@@ -2269,6 +4290,30 @@ private struct VehicleLocationPreviewMap: View {
 
 private struct VehicleRideSummaryGroupCard: View {
     var snapshot: NinebotVehicleSnapshot
+    var history: [NinebotVehicleHistoryPoint]
+
+    /// The live API sometimes delays the in-progress trip field until the ride
+    /// is written to the travel endpoint. In that case use local odometer
+    /// snapshots from the current unlocked streak; if no baseline is available,
+    /// render a truthful 0.0 instead of a blank km value.
+    private var rideMileage: Double? {
+        if let direct = snapshot.state.rideMileageForDisplay { return max(direct, 0) }
+        guard snapshot.state.isRideActive else { return nil }
+        return mileageFromCurrentRideHistory ?? 0
+    }
+
+    private var mileageFromCurrentRideHistory: Double? {
+        guard let currentOdometer = snapshot.state.totalMileage else { return nil }
+        let sorted = history.sorted { $0.date < $1.date }
+        var activePoints: [NinebotVehicleHistoryPoint] = []
+        for point in sorted.reversed() {
+            guard point.isCharging != true, point.isLocked == false else { break }
+            activePoints.append(point)
+        }
+        guard let startOdometer = activePoints.last?.totalMileage,
+              currentOdometer >= startOdometer else { return nil }
+        return currentOdometer - startOdometer
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -2289,7 +4334,7 @@ private struct VehicleRideSummaryGroupCard: View {
             VStack(spacing: 8) {
                 VehicleRideSummaryTile(
                     title: "最近骑行",
-                    value: formatDistanceNumber(snapshot.state.lastMileage),
+                    value: formatDistanceNumber(rideMileage),
                     unit: "km",
                     systemImage: "arrow.left.arrow.right",
                     isPrimary: true
@@ -2465,14 +4510,9 @@ private struct VehicleRangeEstimatePanel: View {
             RangeEstimateBar(batteryFraction: snapshot.state.batteryFraction)
 
             HStack(spacing: 10) {
-                BasicInfoTile(
-                    title: snapshot.state.predictionModelTitle,
-                    value: snapshot.state.localEstimatedMileageText,
-                    systemImage: "function",
-                    showsAlgorithmFallbackInfo: snapshot.state.isUsingDefaultAlgorithmFallback
-                )
-                BasicInfoTile(title: "行程均速", value: snapshot.state.averageSpeedText, systemImage: "speedometer")
-                BasicInfoTile(title: snapshot.state.estimatedMileageSourceTitle, value: snapshot.state.officialEstimatedMileageText, systemImage: "road.lanes")
+                BasicInfoTile(title: "本地模型", value: snapshot.state.localEstimatedMileageText, systemImage: "function")
+                BasicInfoTile(title: "行程最高速度", value: snapshot.state.maximumSpeedText, systemImage: "speedometer")
+                BasicInfoTile(title: "接口续航", value: snapshot.state.enduranceText, systemImage: "road.lanes")
             }
         }
         .padding(16)
@@ -2503,6 +4543,8 @@ private struct RangeEstimateBar: View {
 
 private struct VehicleHealthPanel: View {
     var snapshot: NinebotVehicleSnapshot
+    var points: [NinebotVehicleHistoryPoint]
+    private var distanceSinceLastChargeText: String { NinebotChargingSession(snapshot: snapshot, points: points).distanceSinceLastChargeText }
 
     var body: some View {
         let warnings = snapshot.state.warningTexts
@@ -2522,7 +4564,7 @@ private struct VehicleHealthPanel: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("电池")
                         .font(.headline)
-                    Text(snapshot.state.isCharging == true ? snapshot.state.chargeSummaryText : "查看电压、温度和充电信息")
+                    Text(snapshot.state.isCharging == true ? snapshot.state.chargeSummaryText : snapshot.state.storedEnergyText)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -2530,15 +4572,45 @@ private struct VehicleHealthPanel: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                HStack(spacing: 8) {
-                    Text(snapshot.state.batteryText)
-                        .font(.title3.monospacedDigit().weight(.bold))
-                        .foregroundStyle(batteryTextColor(snapshot.state))
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.bold))
+                VStack(alignment: .trailing, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(snapshot.state.batteryText)
+                            .font(.title3.monospacedDigit().weight(.bold))
+                            .foregroundStyle(batteryTextColor(snapshot.state))
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Color.teslaSecondaryText)
+                    }
+                    if snapshot.state.isCharging == true {
+                        Text("距上次充电 \(distanceSinceLastChargeText)")
+                            .font(.caption2.monospacedDigit().weight(.medium))
+                            .foregroundStyle(Color.teslaSecondaryText)
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                }
+                .frame(maxWidth: 150, alignment: .trailing)
+            }
+
+            if let storedEnergy = snapshot.state.storedEnergyKWh {
+                HStack(spacing: 10) {
+                    Image(systemName: "bolt.circle.fill")
+                        .foregroundStyle(Color.teslaGreen)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("当前储存")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.teslaSecondaryText)
+                        Text("\(formatNumber(storedEnergy, unit: " kWh", maximumFractionDigits: 2)) · \(formatNumber(storedEnergy, unit: " 度电", maximumFractionDigits: 2))")
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(Color.teslaPrimaryText)
+                    }
+                    Spacer()
+                    Text("按电池容量计算")
+                        .font(.caption2)
                         .foregroundStyle(Color.teslaSecondaryText)
                 }
-                .frame(alignment: .center)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color.teslaControlBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
 
             if !warnings.isEmpty {
@@ -2597,7 +4669,7 @@ private struct VehicleUsagePanel: View {
             ) {
                 BasicInfoTile(title: "本月日均", value: snapshot.state.dailyAverageMileageText, systemImage: "calendar")
                 BasicInfoTile(title: "最近骑行", value: snapshot.state.lastRideSummaryText, systemImage: "clock.arrow.circlepath")
-                BasicInfoTile(title: "行程均速", value: snapshot.state.averageSpeedText, systemImage: "speedometer")
+                BasicInfoTile(title: "行程最高速度", value: snapshot.state.maximumSpeedText, systemImage: "speedometer")
                 BasicInfoTile(title: "本月能耗", value: snapshot.state.monthEnergyPerKmText, systemImage: "bolt.horizontal.fill")
             }
         }
@@ -2657,9 +4729,9 @@ private struct TripHeroPanel: View {
                 spacing: 10
             ) {
                 BasicInfoTile(title: "今日里程", value: snapshot.state.todayMileageText, systemImage: "sun.max.fill")
-                BasicInfoTile(title: "平均速度", value: snapshot.state.averageSpeedText, systemImage: "speedometer")
+                BasicInfoTile(title: "最高速度", value: snapshot.state.maximumSpeedText, systemImage: "speedometer")
                 BasicInfoTile(title: "有效样本", value: "\(snapshot.state.observedRangeSampleCount) 次", systemImage: "scope")
-                BasicInfoTile(title: "本月日均", value: snapshot.state.dailyAverageMileageText, systemImage: "calendar")
+                BasicInfoTile(title: "本月总里程", value: snapshot.state.monthMileageText, systemImage: "road.lanes")
             }
 
             Label(snapshot.state.rangeEstimateAccuracyDetailText, systemImage: "target")
@@ -2759,11 +4831,9 @@ private struct TripTrendRangeModelCard: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
-                    AlgorithmEstimateTitle(
-                        isUsingDefaultAlgorithm: snapshot.state.isUsingDefaultAlgorithmFallback,
-                        font: .headline,
-                        foreground: Color.teslaPrimaryText
-                    )
+                    Text("本地续航模型")
+                        .font(.headline)
+                        .foregroundStyle(Color.teslaPrimaryText)
                     Text(snapshot.state.rangeModelInsightText)
                         .font(.caption)
                         .foregroundStyle(Color.teslaSecondaryText)
@@ -2787,7 +4857,7 @@ private struct TripTrendRangeModelCard: View {
                 BasicInfoTile(title: "准确率", value: snapshot.state.rangeEstimateAccuracyText, systemImage: "target")
                 BasicInfoTile(title: "有效样本", value: "\(snapshot.state.observedRangeSampleCount) 次", systemImage: "scope")
                 BasicInfoTile(title: "近期效率", value: snapshot.state.rangePerBatteryPercentText, systemImage: "gauge.with.dots.needle.33percent")
-                BasicInfoTile(title: snapshot.state.estimatedMileageSourceTitle, value: snapshot.state.officialEstimatedMileageText, systemImage: "road.lanes")
+                BasicInfoTile(title: "接口续航", value: snapshot.state.enduranceText, systemImage: "road.lanes")
             }
         }
         .padding(16)
@@ -2966,7 +5036,7 @@ private struct TripTrendRideCard: View {
 
                 Spacer()
 
-                Text(formatSpeed(analysis.averageSpeed))
+                Text(formatSpeed(analysis.maximumSpeed))
                     .font(.headline.monospacedDigit().weight(.semibold))
                     .foregroundStyle(Color.teslaGreen)
             }
@@ -2978,7 +5048,7 @@ private struct TripTrendRideCard: View {
                     .frame(height: 168)
 
                 HStack(spacing: 10) {
-                    ControlMetricPill(title: "平均速度", value: formatSpeed(analysis.averageSpeed), systemImage: "speedometer")
+                    ControlMetricPill(title: "最高速度", value: formatSpeed(analysis.maximumSpeed), systemImage: "speedometer")
                     ControlMetricPill(title: "平均用电", value: formatPercent(analysis.averageUsedElectricity), systemImage: "powerplug.fill")
                     ControlMetricPill(title: "最高里程", value: formatDistance(analysis.peakRideMileage), systemImage: "arrow.up.right")
                 }
@@ -2996,7 +5066,7 @@ private struct TripTrendInsightCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("算法提示")
+            Text("本地模型提示")
                 .font(.headline)
                 .foregroundStyle(Color.teslaPrimaryText)
 
@@ -3202,6 +5272,10 @@ private struct TripTrendAnalysis {
         let samples = rides.compactMap(\.speed).filter { $0 > 0 }
         guard !samples.isEmpty else { return nil }
         return samples.reduce(0, +) / Double(samples.count)
+    }
+
+    var maximumSpeed: Double? {
+        snapshot.state.maximumSpeed
     }
 
     var averageUsedElectricity: Double? {
@@ -3444,7 +5518,7 @@ private struct VehicleHeroCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .top, spacing: 14) {
-                VehicleImage(vehicle: snapshot.vehicle, size: 78)
+                VehicleImage(urlString: snapshot.vehicle.imageURLString, size: 78)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text(snapshot.vehicle.name)
@@ -3467,7 +5541,7 @@ private struct VehicleHeroCard: View {
             }
 
             HStack(spacing: 22) {
-                MetricView(title: snapshot.state.estimatedMileageSourceTitle, value: snapshot.state.officialEstimatedMileageText, systemImage: "road.lanes")
+                MetricView(title: "续航", value: snapshot.state.enduranceText, systemImage: "road.lanes")
                 MetricView(title: "锁车", value: snapshot.state.lockText, systemImage: snapshot.state.isLocked == true ? "lock.fill" : "lock.open.fill")
                 MetricView(title: "电源", value: snapshot.state.powerText, systemImage: "power")
             }
@@ -3795,7 +5869,6 @@ private struct BasicInfoTile: View {
     var title: String
     var value: String
     var systemImage: String
-    var showsAlgorithmFallbackInfo = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -3810,18 +5883,10 @@ private struct BasicInfoTile: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
 
-            if showsAlgorithmFallbackInfo {
-                AlgorithmEstimateTitle(
-                    isUsingDefaultAlgorithm: true,
-                    font: .caption2.weight(.medium),
-                    foreground: Color.teslaSecondaryText
-                )
-            } else {
-                Text(title)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(Color.teslaSecondaryText)
-                    .lineLimit(1)
-            }
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(Color.teslaSecondaryText)
+                .lineLimit(1)
         }
         .padding(12)
         .frame(maxWidth: .infinity, minHeight: 82, alignment: .leading)
@@ -3847,28 +5912,20 @@ private struct VehicleDetailPanel: View {
                 DetailRow(title: "电量", value: snapshot.state.batteryText, systemImage: "battery.100")
                 DetailRow(title: "电池电压", value: snapshot.state.batteryVoltageText, systemImage: "bolt.batteryblock.fill")
                 DetailRow(title: "电池温度", value: snapshot.state.batteryTemperatureText, systemImage: "thermometer.medium")
-                if isLithiumBattery {
-                    DetailRow(title: "循环次数", value: snapshot.state.batteryCycleCountText, systemImage: "arrow.trianglehead.2.clockwise")
-                }
+                DetailRow(title: "循环次数", value: snapshot.state.batteryCycleCountText, systemImage: "arrow.trianglehead.2.clockwise")
                 DetailRow(title: "充电功率", value: snapshot.state.chargingPowerText, systemImage: "bolt.fill")
-                DetailRow(title: snapshot.state.estimatedMileageSourceTitle, value: snapshot.state.officialEstimatedMileageText, systemImage: "road.lanes")
-                DetailRow(
-                    title: snapshot.state.predictionModelTitle,
-                    value: snapshot.state.localEstimatedMileageText,
-                    systemImage: "function",
-                    showsAlgorithmFallbackInfo: snapshot.state.isUsingDefaultAlgorithmFallback
-                )
-                DetailRow(title: "算法参数", value: snapshot.state.rangeModelSummaryText, systemImage: "target")
+                DetailRow(title: "预估续航", value: snapshot.state.enduranceText, systemImage: "road.lanes")
+                DetailRow(title: "AI 预估", value: snapshot.state.aiEstimatedMileageText, systemImage: "sparkles")
+                DetailRow(title: "本地预估", value: snapshot.state.localEstimatedMileageText, systemImage: "function")
+                DetailRow(title: "本地模型", value: snapshot.state.rangeModelSummaryText, systemImage: "target")
                 DetailRow(title: "续航可信", value: snapshot.state.rangePerBatteryPercentText, systemImage: "speedometer")
                 DetailRow(title: "充电状态", value: snapshot.state.chargingStateText, systemImage: "bolt.fill")
-                if showsChargingTimeDetails {
-                    DetailRow(title: "充电速度", value: snapshot.state.estimatedChargingSpeedText, systemImage: "bolt.car.fill")
-                    DetailRow(title: "充至 80%", value: snapshot.state.estimatedChargeTo80TimeText, systemImage: "battery.75")
-                    DetailRow(title: "80% 时间", value: snapshot.state.estimatedChargeTo80ClockText, systemImage: "clock.badge.checkmark")
-                    DetailRow(title: "预计充满", value: snapshot.state.estimatedFullChargeTimeText, systemImage: "timer")
-                    DetailRow(title: "满电时间", value: snapshot.state.estimatedFullChargeClockText, systemImage: "clock.badge.checkmark.fill")
-                    DetailRow(title: snapshot.state.remainingChargeTimeSourceTitle, value: snapshot.state.remainingChargeTimeText, systemImage: "clock.badge.questionmark")
-                }
+                DetailRow(title: "充电速度", value: snapshot.state.estimatedChargingSpeedText, systemImage: "bolt.car.fill")
+                DetailRow(title: "充至 80%", value: snapshot.state.estimatedChargeTo80TimeText, systemImage: "battery.75")
+                DetailRow(title: "80% 时间", value: snapshot.state.estimatedChargeTo80ClockText, systemImage: "clock.badge.checkmark")
+                DetailRow(title: "预计充满", value: snapshot.state.estimatedFullChargeTimeText, systemImage: "timer")
+                DetailRow(title: "满电时间", value: snapshot.state.estimatedFullChargeClockText, systemImage: "clock.badge.checkmark.fill")
+                DetailRow(title: "接口剩余", value: snapshot.state.remainingChargeTimeText, systemImage: "clock.badge.questionmark")
                 DetailRow(title: "电源状态", value: snapshot.state.powerText, systemImage: "power")
                 DetailRow(title: "锁车状态", value: snapshot.state.lockText, systemImage: snapshot.state.isLocked == true ? "lock.fill" : "lock.open.fill")
                 DetailRow(title: "更新时间", value: formatDate(snapshot.state.updatedAt), systemImage: "clock")
@@ -3928,14 +5985,6 @@ private struct VehicleDetailPanel: View {
         normalizedResolvedAddress != nil
     }
 
-    private var showsChargingTimeDetails: Bool {
-        snapshot.state.isCharging == true && !snapshot.state.isFullyCharged
-    }
-
-    private var isLithiumBattery: Bool {
-        snapshot.state.serverPrediction?.batteryChemistry?.effective == NinebotBatteryChemistry.lithium.rawValue
-    }
-
     private var normalizedResolvedAddress: String? {
         guard let value = resolvedAddress?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
             return nil
@@ -3967,7 +6016,6 @@ private struct DetailRow: View {
     var title: String
     var value: String
     var systemImage: String
-    var showsAlgorithmFallbackInfo = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -3976,19 +6024,10 @@ private struct DetailRow: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 20)
 
-            if showsAlgorithmFallbackInfo {
-                AlgorithmEstimateTitle(
-                    isUsingDefaultAlgorithm: true,
-                    font: .subheadline,
-                    foreground: Color.teslaSecondaryText
-                )
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
                 .frame(width: 82, alignment: .leading)
-            } else {
-                Text(title)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 82, alignment: .leading)
-            }
 
             Text(value.isEmpty ? "--" : value)
                 .font(.subheadline.weight(.medium))
@@ -4032,24 +6071,9 @@ private struct RideListSection: View {
             }
 
             if records.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("\(tripMonthDisplayName(selectedMonth)) 暂无行程")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.teslaPrimaryText)
-                    Text("可以切换已有月份，或继续向前获取服务器归档。")
-                        .font(.caption)
-                        .foregroundStyle(Color.teslaSecondaryText)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(Color.teslaCardBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(Color.teslaHairline, lineWidth: 1)
-                }
+                emptyState
             } else {
-                VStack(spacing: 10) {
+                LazyVStack(spacing: 10) {
                     ForEach(Array(records.prefix(visibleLimit).enumerated()), id: \.element.id) { index, record in
                         NavigationLink {
                             NinebotRideDetailView(
@@ -4061,7 +6085,8 @@ private struct RideListSection: View {
                         } label: {
                             RideRecordRow(
                                 record: record,
-                                index: index
+                                index: index,
+                                batteryCapacityWh: snapshotCapacityWh
                             )
                         }
                         .buttonStyle(.plain)
@@ -4093,9 +6118,91 @@ private struct RideListSection: View {
                 }
             }
         }
-        .onChange(of: selectedMonth) { _, _ in
+        .onChange(of: selectedMonth) { _ in
             visibleLimit = 30
         }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        let isSyncingSelectedMonth = vehicleSN.map {
+            model.isSyncingTravelMonth(vehicleSN: $0, month: selectedMonth)
+        } ?? false
+        let syncError = vehicleSN.flatMap {
+            model.travelMonthSyncError(vehicleSN: $0, month: selectedMonth)
+        }
+        let didSync = vehicleSN.map {
+            model.hasSyncedTravelMonth(vehicleSN: $0, month: selectedMonth)
+        } ?? false
+
+        VStack(alignment: .leading, spacing: 7) {
+            if isSyncingSelectedMonth {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在快速获取 \(tripMonthDisplayName(selectedMonth)) 行程…")
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.teslaPrimaryText)
+                Text("首批真实记录返回后立即显示，其余记录会在后台补齐。")
+                    .font(.caption)
+                    .foregroundStyle(Color.teslaSecondaryText)
+            } else if let syncError {
+                Text("无法获取 \(tripMonthDisplayName(selectedMonth)) 行程")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.teslaPrimaryText)
+                Text(syncError)
+                    .font(.caption)
+                    .foregroundStyle(Color.teslaSecondaryText)
+                    .lineLimit(2)
+                if let vehicleSN {
+                    Button("重新获取") {
+                        Task {
+                            await model.syncTravelMonth(vehicleSN: vehicleSN, month: selectedMonth)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Color.teslaGreen)
+                    .font(.caption.weight(.semibold))
+                }
+            } else if didSync {
+                Text("\(tripMonthDisplayName(selectedMonth)) 暂无行程")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.teslaPrimaryText)
+                Text("本月已完成同步；如果云端记录刚更新，可手动重新获取。")
+                    .font(.caption)
+                    .foregroundStyle(Color.teslaSecondaryText)
+                if let vehicleSN {
+                    Button("重新获取本月") {
+                        Task {
+                            await model.syncTravelMonth(vehicleSN: vehicleSN, month: selectedMonth)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Color.teslaGreen)
+                    .font(.caption.weight(.semibold))
+                }
+            } else {
+                Text("准备获取 \(tripMonthDisplayName(selectedMonth)) 行程")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.teslaPrimaryText)
+                Text("正在连接服务器归档，请稍候。")
+                    .font(.caption)
+                    .foregroundStyle(Color.teslaSecondaryText)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Color.teslaCardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.teslaHairline, lineWidth: 1)
+        }
+    }
+
+    private var snapshotCapacityWh: Double? {
+        model.dashboard.vehicles.first(where: { $0.vehicle.sn == vehicleSN })?.state.batteryCapacityWh
     }
 
     private func associatedRecord(for record: NinebotRideRecord) -> NinebotRecordedRide? {
@@ -4108,6 +6215,7 @@ private struct RideListSection: View {
 private struct RideRecordRow: View {
     var record: NinebotRideRecord
     var index: Int
+    var batteryCapacityWh: Double?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -4168,9 +6276,8 @@ private struct RideRecordRow: View {
 
     private var metrics: [RideDisplayMetric] {
         [
-            record.energy.map { RideDisplayMetric(title: "能耗", value: formatEnergyWh($0), systemImage: "bolt.horizontal.fill") },
-            record.usedElectricity.map { RideDisplayMetric(title: "用电", value: formatPercent($0), systemImage: "powerplug.fill") },
-            record.speed.map { RideDisplayMetric(title: "速度", value: formatSpeed($0), systemImage: "speedometer") }
+            recordEnergyKWh(record, capacityWh: batteryCapacityWh).map { RideDisplayMetric(title: "耗电", value: formatKWh($0), systemImage: "bolt.horizontal.fill") },
+            record.speed.map { RideDisplayMetric(title: "最高速度", value: formatSpeed($0), systemImage: "speedometer") }
         ].compactMap { $0 }
     }
 }
@@ -4197,9 +6304,25 @@ private struct NinebotRideDetailView: View {
                 RideDetailHero(record: effectiveRecord, localRecord: localRecord)
 
                 if let localRecord {
-                    RideTrackMapPanel(record: localRecord)
+                    RideTrackExperiencePanel(
+                        title: "本地轨迹",
+                        sourceDescription: "本机定位记录 · \(formatDate(localRecord.startedAt)) - \(formatDate(localRecord.endedAt))",
+                        points: localRecord.speedTrackPoints,
+                        startedAt: localRecord.startedAt,
+                        endedAt: localRecord.endedAt,
+                        speedEstimationDurationSeconds: localRecord.durationSeconds,
+                        distanceText: formatDistance(localRecord.distanceKilometers)
+                    )
                 } else if !interfaceTrackPoints.isEmpty {
-                    InterfaceRideTrackMapPanel(points: interfaceTrackPoints)
+                    RideTrackExperiencePanel(
+                        title: "行程轨迹",
+                        sourceDescription: "九号接口轨迹 · \(interfaceTrackPoints.count) 个定位点",
+                        points: interfaceTrackSpeedPoints,
+                        startedAt: effectiveRecord.startedAt,
+                        endedAt: effectiveRecord.endedAt,
+                        speedEstimationDurationSeconds: interfaceTrackDurationSeconds,
+                        distanceText: formatDistance(effectiveRecord.mileage)
+                    )
                 }
 
                 DetailSection(title: "接口行程") {
@@ -4207,8 +6330,8 @@ private struct NinebotRideDetailView: View {
                     DetailRow(title: "结束时间", value: effectiveRecord.endedAt.map(formatDate) ?? "--", systemImage: "stop.fill")
                     DetailRow(title: "里程", value: formatDistance(effectiveRecord.mileage), systemImage: "road.lanes")
                     DetailRow(title: "时长", value: formatDuration(effectiveRecord.durationMinutes), systemImage: "timer")
-                    DetailRow(title: "速度", value: formatSpeed(effectiveRecord.speed), systemImage: "speedometer")
-                    DetailRow(title: "能耗", value: formatEnergyWh(effectiveRecord.energy), systemImage: "bolt.horizontal.fill")
+                    DetailRow(title: "最高速度", value: formatSpeed(effectiveRecord.speed), systemImage: "speedometer")
+                    DetailRow(title: "耗电", value: formatKWh(effectiveRecord.energy.map { $0 / 1000 }), systemImage: "bolt.horizontal.fill")
                     DetailRow(title: "用电", value: formatPercent(effectiveRecord.usedElectricity), systemImage: "powerplug.fill")
                     DetailRow(title: "行程 ID", value: record.id, systemImage: "number")
                 }
@@ -4242,6 +6365,25 @@ private struct NinebotRideDetailView: View {
     private var interfaceTrackPoints: [NinebotInterfaceTrackPoint] {
         guard localRecord == nil else { return [] }
         return remoteDetail?.interfaceTrackPoints ?? []
+    }
+
+    private var interfaceTrackSpeedPoints: [TrackSpeedPoint] {
+        interfaceTrackPoints.enumerated().map { index, point in
+            TrackSpeedPoint(
+                id: point.id.isEmpty ? "interface-\(index)" : point.id,
+                coordinate: point.coordinate,
+                speedKmh: point.speedKmh
+            )
+        }
+    }
+
+    private var interfaceTrackDurationSeconds: TimeInterval? {
+        if let durationMinutes = effectiveRecord.durationMinutes, durationMinutes > 0 {
+            return durationMinutes * 60
+        }
+        guard let startedAt = effectiveRecord.startedAt, let endedAt = effectiveRecord.endedAt else { return nil }
+        let duration = endedAt.timeIntervalSince(startedAt)
+        return duration > 0 ? duration : nil
     }
 
     private func loadRemoteDetailIfNeeded() async {
@@ -4318,9 +6460,8 @@ private struct RideDetailHero: View {
 
     private var metrics: [RideDisplayMetric] {
         var result: [RideDisplayMetric] = [
-            record.speed.map { RideDisplayMetric(title: "接口速度", value: formatSpeed($0), systemImage: "speedometer") },
-            record.energy.map { RideDisplayMetric(title: "能耗", value: formatEnergyWh($0), systemImage: "bolt.horizontal.fill") },
-            record.usedElectricity.map { RideDisplayMetric(title: "用电", value: formatPercent($0), systemImage: "powerplug.fill") },
+            record.speed.map { RideDisplayMetric(title: "接口最高速度", value: formatSpeed($0), systemImage: "speedometer") },
+            record.energy.map { RideDisplayMetric(title: "耗电", value: formatKWh($0 / 1000), systemImage: "bolt.horizontal.fill") },
             record.durationMinutes.map { RideDisplayMetric(title: "时长", value: formatDuration($0), systemImage: "timer") }
         ].compactMap { $0 }
 
@@ -4336,149 +6477,239 @@ private struct RideDetailHero: View {
     }
 }
 
-private struct RideTrackMapPanel: View {
-    var record: NinebotRecordedRide
+private struct RideTrackExperiencePanel: View {
+    var title: String
+    var sourceDescription: String
+    var points: [TrackSpeedPoint]
+    var startedAt: Date?
+    var endedAt: Date?
+    var speedEstimationDurationSeconds: TimeInterval?
+    var distanceText: String?
+
     @State private var cameraPosition: MapCameraPosition
+    @State private var startAddress: String?
+    @State private var endAddress: String?
+    @State private var isResolvingAddresses = false
 
-    init(record: NinebotRecordedRide) {
-        self.record = record
-        _cameraPosition = State(initialValue: .region(Self.region(for: record.speedTrackCoordinates)))
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("本地轨迹")
-                        .font(.headline)
-                    Text("\(formatDate(record.startedAt)) - \(formatDate(record.endedAt))")
-                        .font(.caption)
-                        .foregroundStyle(Color.teslaSecondaryText)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.72)
-                }
-
-                Spacer()
-
-                Text(formatDistance(record.distanceKilometers))
-                    .font(.headline.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(Color.teslaGreen)
-            }
-
-            Map(position: $cameraPosition) {
-                ForEach(record.speedTrackSegments) { segment in
-                    MapPolyline(coordinates: segment.coordinates)
-                        .stroke(segment.color, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-                }
-
-                if let maxSpeedPoint = record.maxSpeedTrackPoint {
-                    Annotation("最快", coordinate: maxSpeedPoint.coordinate) {
-                        TrackMaxSpeedBadge(speed: maxSpeedPoint.speedKmh)
-                    }
-                }
-            }
-            .frame(height: 240)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-
-            TrackSpeedLegend()
-
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: 10),
-                    GridItem(.flexible(), spacing: 10)
-                ],
-                spacing: 10
-            ) {
-                RideMetric(title: "开始", value: formatTime(record.startedAt), systemImage: "play.fill")
-                RideMetric(title: "结束", value: formatTime(record.endedAt), systemImage: "stop.fill")
-                RideMetric(title: "最快", value: formatSpeed(record.maxSpeedKmh), systemImage: "speedometer")
-                RideMetric(title: "最大 G", value: formatAccelerationG(record.maxAccelerationG), systemImage: "bolt.circle.fill")
-            }
-        }
-        .padding(16)
-        .background(Color.teslaCardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: Color.black.opacity(0.04), radius: 14, x: 0, y: 8)
-    }
-
-    private static func region(for coordinates: [CLLocationCoordinate2D]) -> MKCoordinateRegion {
-        guard !coordinates.isEmpty else {
-            return MKCoordinateRegion(
-                center: CLLocationCoordinate2D(latitude: 31.2304, longitude: 121.4737),
-                span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03)
-            )
-        }
-
-        let minLatitude = coordinates.map(\.latitude).min() ?? coordinates[0].latitude
-        let maxLatitude = coordinates.map(\.latitude).max() ?? coordinates[0].latitude
-        let minLongitude = coordinates.map(\.longitude).min() ?? coordinates[0].longitude
-        let maxLongitude = coordinates.map(\.longitude).max() ?? coordinates[0].longitude
-        let center = CLLocationCoordinate2D(
-            latitude: (minLatitude + maxLatitude) / 2,
-            longitude: (minLongitude + maxLongitude) / 2
-        )
-        let span = MKCoordinateSpan(
-            latitudeDelta: max((maxLatitude - minLatitude) * 1.5, 0.006),
-            longitudeDelta: max((maxLongitude - minLongitude) * 1.5, 0.006)
-        )
-        return MKCoordinateRegion(center: center, span: span)
-    }
-}
-
-private struct InterfaceRideTrackMapPanel: View {
-    var points: [NinebotInterfaceTrackPoint]
-    @State private var cameraPosition: MapCameraPosition
-
-    init(points: [NinebotInterfaceTrackPoint]) {
+    init(
+        title: String,
+        sourceDescription: String,
+        points: [TrackSpeedPoint],
+        startedAt: Date?,
+        endedAt: Date?,
+        speedEstimationDurationSeconds: TimeInterval? = nil,
+        distanceText: String? = nil
+    ) {
+        self.title = title
+        self.sourceDescription = sourceDescription
         self.points = points
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.speedEstimationDurationSeconds = speedEstimationDurationSeconds
+        self.distanceText = distanceText
         _cameraPosition = State(initialValue: .region(Self.region(for: points.map(\.coordinate))))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("接口轨迹")
-                .font(.headline)
-                .foregroundStyle(Color.teslaPrimaryText)
-
-            Map(position: $cameraPosition) {
-                ForEach(speedSegments) { segment in
-                    MapPolyline(coordinates: segment.coordinates)
-                        .stroke(segment.color, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(Color.teslaPrimaryText)
+                    Text(sourceDescription)
+                        .font(.caption)
+                        .foregroundStyle(Color.teslaSecondaryText)
+                        .lineLimit(1)
                 }
 
-                if let maxSpeedPoint {
-                    Annotation("最快", coordinate: maxSpeedPoint.coordinate) {
-                        TrackMaxSpeedBadge(speed: maxSpeedPoint.speedKmh)
+                Spacer()
+
+                if let distanceText {
+                    Text(distanceText)
+                        .font(.headline.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(Color.teslaGreen)
+                }
+            }
+
+            ZStack(alignment: .bottomTrailing) {
+                Map(position: $cameraPosition) {
+                    ForEach(speedSegments) { segment in
+                        MapPolyline(coordinates: segment.coordinates)
+                            .stroke(segment.color, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                    }
+                    if let firstPoint = renderedPoints.first {
+                        Marker("起点", systemImage: "flag.fill", coordinate: firstPoint.coordinate)
+                            .tint(.green)
+                    }
+                    if let lastPoint = renderedPoints.last, renderedPoints.count > 1 {
+                        Marker("终点", systemImage: "flag.checkered", coordinate: lastPoint.coordinate)
+                            .tint(.red)
+                    }
+                    if let maxSpeedPoint {
+                        Annotation("最快", coordinate: maxSpeedPoint.coordinate) {
+                            TrackMaxSpeedBadge(speed: maxSpeedPoint.speedKmh)
+                        }
                     }
                 }
             }
-            .frame(height: 240)
+            .frame(height: 270)
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.teslaHairline, lineWidth: 1)
+            }
 
             TrackSpeedLegend()
+            Text(speedColorDescription)
+                .font(.caption2)
+                .foregroundStyle(Color.teslaSecondaryText)
+
+            RideEndpointAddressSection(
+                startAddress: startAddress ?? fallbackAddress(for: renderedPoints.first?.coordinate),
+                endAddress: endAddress ?? fallbackAddress(for: renderedPoints.last?.coordinate),
+                startedAt: startedAt,
+                endedAt: endedAt,
+                isResolving: isResolvingAddresses
+            )
         }
         .padding(16)
         .background(Color.teslaCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .shadow(color: Color.black.opacity(0.04), radius: 14, x: 0, y: 8)
+        .task(id: endpointLookupKey) {
+            await resolveEndpointAddresses()
+        }
     }
 
-    private var speedPoints: [TrackSpeedPoint] {
-        points.enumerated().map { index, point in
+    private var renderedPoints: [TrackSpeedPoint] {
+        guard let estimatedPoints else { return points }
+
+        // Cloud records sometimes include only one speed, sparse speeds, or a
+        // repeated aggregate speed. In those cases the line used to become one
+        // colour even though the route itself clearly contains speed changes.
+        // Prefer the complete per-point feed only when it is both dense and
+        // varied; otherwise use geometry/time estimates as the visual fallback.
+        guard shouldUseSourceSpeeds else { return estimatedPoints }
+
+        return zip(points, estimatedPoints).map { source, estimate in
             TrackSpeedPoint(
-                id: point.id.isEmpty ? "interface-\(index)" : point.id,
-                coordinate: point.coordinate,
-                speedKmh: point.speedKmh
+                id: source.id,
+                coordinate: source.coordinate,
+                speedKmh: source.speedKmh ?? estimate.speedKmh
             )
         }
     }
 
+    private var estimatedPoints: [TrackSpeedPoint]? {
+        guard let speedEstimationDurationSeconds, speedEstimationDurationSeconds > 1 else {
+            return nil
+        }
+        return estimatedTrackSpeedPoints(from: points, durationSeconds: speedEstimationDurationSeconds)
+    }
+
+    private var sourceSpeedValues: [Double] {
+        points.compactMap(\.speedKmh).filter { $0.isFinite && $0 >= 0 }
+    }
+
+    private var hasSourcePointSpeeds: Bool {
+        !sourceSpeedValues.isEmpty
+    }
+
+    private var sourceSpeedsHaveUsefulVariation: Bool {
+        guard sourceSpeedValues.count > 1,
+              let slowest = sourceSpeedValues.min(),
+              let fastest = sourceSpeedValues.max() else {
+            return false
+        }
+        let colorBands = Set(sourceSpeedValues.map(speedTrackColorBand))
+        return fastest - slowest >= 3 || colorBands.count > 1
+    }
+
+    private var shouldUseSourceSpeeds: Bool {
+        let minimumUsableCount = max(3, points.count / 2)
+        return sourceSpeedValues.count >= minimumUsableCount && sourceSpeedsHaveUsefulVariation
+    }
+
+    private var hasEstimatedPointSpeeds: Bool {
+        estimatedPoints?.contains { $0.speedKmh != nil } == true
+    }
+
+    private var isUsingEstimatedSpeeds: Bool {
+        hasEstimatedPointSpeeds && (!shouldUseSourceSpeeds || points.contains { $0.speedKmh == nil })
+    }
+
+    private var speedColorDescription: String {
+        if shouldUseSourceSpeeds && isUsingEstimatedSpeeds {
+            return "路线优先按九号云逐点速度着色，缺失点已按定位间距和行程时长补全。"
+        }
+        if shouldUseSourceSpeeds {
+            return "路线根据九号云返回的逐点速度着色。"
+        }
+        if isUsingEstimatedSpeeds {
+            return hasSourcePointSpeeds
+                ? "九号云逐点速度过少或重复，已按定位点间距和行程时长估算速度颜色。"
+                : "九号云未提供逐点速度，已按定位点间距和行程时长估算速度颜色。"
+        }
+        return "本次行程没有可用于估算的速度或时长数据，路线以默认绿色显示。"
+    }
+
     private var speedSegments: [TrackSpeedSegment] {
-        makeSpeedTrackSegments(from: speedPoints)
+        makeSpeedTrackSegments(from: renderedPoints)
     }
 
     private var maxSpeedPoint: TrackSpeedPoint? {
-        bestSpeedTrackPoint(from: speedPoints)
+        bestSpeedTrackPoint(from: renderedPoints)
+    }
+
+    private var endpointLookupKey: String {
+        guard let first = renderedPoints.first?.coordinate, let last = renderedPoints.last?.coordinate else {
+            return "no-endpoints"
+        }
+        return String(format: "%.5f,%.5f|%.5f,%.5f", first.latitude, first.longitude, last.latitude, last.longitude)
+    }
+
+    private func resolveEndpointAddresses() async {
+        guard let first = renderedPoints.first?.coordinate, let last = renderedPoints.last?.coordinate else { return }
+        isResolvingAddresses = true
+        defer { isResolvingAddresses = false }
+
+        async let resolvedStart = Self.reverseGeocodedAddress(for: first)
+        async let resolvedEnd = Self.reverseGeocodedAddress(for: last)
+        let (start, end) = await (resolvedStart, resolvedEnd)
+        guard !Task.isCancelled else { return }
+        startAddress = start
+        endAddress = end
+    }
+
+    private func fallbackAddress(for coordinate: CLLocationCoordinate2D?) -> String {
+        guard let coordinate else { return "暂无定位地址" }
+        return String(format: "位置 %.5f, %.5f", coordinate.latitude, coordinate.longitude)
+    }
+
+    private static func reverseGeocodedAddress(for coordinate: CLLocationCoordinate2D) async -> String? {
+        guard CLLocationCoordinate2DIsValid(coordinate) else { return nil }
+        let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        do {
+            let placemarks = try await CLGeocoder().reverseGeocodeLocation(location)
+            guard let placemark = placemarks.first else { return nil }
+            let parts = [
+                placemark.name,
+                placemark.thoroughfare,
+                placemark.subThoroughfare,
+                placemark.subLocality,
+                placemark.locality,
+                placemark.administrativeArea
+            ]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .reduce(into: [String]()) { result, part in
+                if !result.contains(part) { result.append(part) }
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        } catch {
+            return nil
+        }
     }
 
     private static func region(for coordinates: [CLLocationCoordinate2D]) -> MKCoordinateRegion {
@@ -4497,11 +6728,90 @@ private struct InterfaceRideTrackMapPanel: View {
             latitude: (minLatitude + maxLatitude) / 2,
             longitude: (minLongitude + maxLongitude) / 2
         )
-        let span = MKCoordinateSpan(
-            latitudeDelta: max((maxLatitude - minLatitude) * 1.5, 0.006),
-            longitudeDelta: max((maxLongitude - minLongitude) * 1.5, 0.006)
+        return MKCoordinateRegion(
+            center: center,
+            span: MKCoordinateSpan(
+                latitudeDelta: max((maxLatitude - minLatitude) * 1.5, 0.006),
+                longitudeDelta: max((maxLongitude - minLongitude) * 1.5, 0.006)
+            )
         )
-        return MKCoordinateRegion(center: center, span: span)
+    }
+}
+
+private struct RideEndpointAddressSection: View {
+    var startAddress: String
+    var endAddress: String
+    var startedAt: Date?
+    var endedAt: Date?
+    var isResolving: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            endpointRow(
+                title: "起点",
+                address: startAddress,
+                time: startedAt,
+                color: .green,
+                systemImage: "play.fill"
+            )
+
+            Divider()
+                .padding(.leading, 36)
+
+            endpointRow(
+                title: "终点",
+                address: endAddress,
+                time: endedAt,
+                color: .red,
+                systemImage: "stop.fill"
+            )
+        }
+        .padding(.horizontal, 12)
+        .background(Color.teslaPageBackground.opacity(0.7))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("行程起点和终点地址")
+    }
+
+    private func endpointRow(
+        title: String,
+        address: String,
+        time: Date?,
+        color: Color,
+        systemImage: String
+    ) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(color.opacity(0.14))
+                    .frame(width: 28, height: 28)
+                Image(systemName: systemImage)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(color)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Text(title)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(color)
+                    if isResolving && address.hasPrefix("位置 ") {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+                }
+                Text(address)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.teslaPrimaryText)
+                    .lineLimit(2)
+                Text(time.map(formatDate) ?? "时间未知")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Color.teslaSecondaryText)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 11)
     }
 }
 
@@ -4542,22 +6852,31 @@ private struct TrackMaxSpeedBadge: View {
 
 private struct TrackSpeedLegend: View {
     var body: some View {
-        HStack(spacing: 10) {
-            legendItem(color: .cyan, title: "低速")
-            legendItem(color: Color.teslaGreen, title: "巡航")
-            legendItem(color: .orange, title: "较快")
-            legendItem(color: .red, title: "最快")
-            Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 6) {
+            Label("速度颜色", systemImage: "speedometer")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Color.teslaPrimaryText)
+
+            HStack(spacing: 8) {
+                legendItem(color: .blue, title: "0–10")
+                legendItem(color: .cyan, title: "10–25")
+                legendItem(color: Color.teslaGreen, title: "25–40")
+                legendItem(color: .orange, title: "40–55")
+                legendItem(color: .red, title: "55+")
+                Spacer(minLength: 0)
+            }
         }
         .font(.caption2.weight(.medium))
         .foregroundStyle(Color.teslaSecondaryText)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("路线速度颜色：每小时 0 到 10 公里蓝色，10 到 25 公里青色，25 到 40 公里绿色，40 到 55 公里橙色，55 公里以上红色")
     }
 
     private func legendItem(color: Color, title: String) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             Capsule()
                 .fill(color)
-                .frame(width: 16, height: 4)
+                .frame(width: 14, height: 4)
             Text(title)
         }
     }
@@ -4599,13 +6918,59 @@ private extension NinebotRecordedRide {
     }
 }
 
+private func estimatedTrackSpeedPoints(
+    from points: [TrackSpeedPoint],
+    durationSeconds: TimeInterval
+) -> [TrackSpeedPoint]? {
+    guard points.count > 1, durationSeconds > 1 else { return nil }
+    let sampleInterval = durationSeconds / Double(points.count - 1)
+    guard sampleInterval > 0 else { return nil }
+
+    let segmentSpeeds = zip(points, points.dropFirst()).map { start, end -> Double in
+        let distance = CLLocation(latitude: start.coordinate.latitude, longitude: start.coordinate.longitude)
+            .distance(from: CLLocation(latitude: end.coordinate.latitude, longitude: end.coordinate.longitude))
+        // Discard impossible GPS jumps so one bad sample neither paints a false
+        // red segment nor distorts nearby estimated speeds.
+        guard distance <= maximumRideRouteSegmentDistanceMeters else { return 0 }
+        // A point stream sampled at roughly even intervals can provide a useful
+        // fallback for route colours when Ninebot omits raw point speeds.
+        return min(max(distance / sampleInterval * 3.6, 0), 160)
+    }
+    guard segmentSpeeds.contains(where: { $0 > 0.05 }) else { return nil }
+
+    return points.enumerated().map { index, point in
+        let speed: Double
+        switch index {
+        case 0:
+            speed = segmentSpeeds[0]
+        case points.count - 1:
+            speed = segmentSpeeds[segmentSpeeds.count - 1]
+        default:
+            speed = (segmentSpeeds[index - 1] + segmentSpeeds[index]) / 2
+        }
+        return TrackSpeedPoint(id: point.id, coordinate: point.coordinate, speedKmh: speed)
+    }
+}
+
+private let maximumRideRouteSegmentDistanceMeters: CLLocationDistance = 1_500
+
 private func makeSpeedTrackSegments(from points: [TrackSpeedPoint]) -> [TrackSpeedSegment] {
     guard points.count > 1 else { return [] }
 
-    return (0..<(points.count - 1)).map { index in
+    return (0..<(points.count - 1)).compactMap { index in
         let start = points[index]
         let end = points[index + 1]
-        let speed = end.speedKmh ?? start.speedKmh
+        let distance = CLLocation(latitude: start.coordinate.latitude, longitude: start.coordinate.longitude)
+            .distance(from: CLLocation(latitude: end.coordinate.latitude, longitude: end.coordinate.longitude))
+
+        // A corrupted location sample must not draw a long diagonal across the
+        // map. The legitimate route resumes at the next nearby sample.
+        guard distance <= maximumRideRouteSegmentDistanceMeters else { return nil }
+
+        let availableSpeeds = [start.speedKmh, end.speedKmh].compactMap { $0 }
+        let speed = availableSpeeds.isEmpty
+            ? nil
+            : availableSpeeds.reduce(0, +) / Double(availableSpeeds.count)
         return TrackSpeedSegment(
             id: "\(start.id)-\(end.id)-\(index)",
             coordinates: [start.coordinate, end.coordinate],
@@ -4620,17 +6985,24 @@ private func bestSpeedTrackPoint(from points: [TrackSpeedPoint]) -> TrackSpeedPo
         .max { ($0.speedKmh ?? 0) < ($1.speedKmh ?? 0) }
 }
 
-private func speedTrackColor(_ speed: Double?) -> Color {
-    guard let speed else { return Color.teslaGreen }
+private func speedTrackColorBand(_ speed: Double) -> Int {
     switch speed {
-    case ..<8:
-        return .cyan
-    case ..<25:
-        return Color.teslaGreen
-    case ..<40:
-        return .orange
-    default:
-        return .red
+    case ..<10: return 0
+    case ..<25: return 1
+    case ..<40: return 2
+    case ..<55: return 3
+    default: return 4
+    }
+}
+
+private func speedTrackColor(_ speed: Double?) -> Color {
+    guard let speed else { return Color.teslaGreen.opacity(0.78) }
+    switch speedTrackColorBand(speed) {
+    case 0: return .blue
+    case 1: return .cyan
+    case 2: return Color.teslaGreen
+    case 3: return .orange
+    default: return .red
     }
 }
 
@@ -4890,36 +7262,38 @@ private struct RawPayloadCopyPanel: View {
 }
 
 extension Color {
+    // Kept under the existing names so the dashboard, trip history and local
+    // recording screens share one adaptive palette in both appearance modes.
     static let teslaPageBackground = dynamic(
-        light: UIColor(red: 0.945, green: 0.952, blue: 0.96, alpha: 1),
-        dark: UIColor(red: 0.025, green: 0.029, blue: 0.035, alpha: 1)
+        light: UIColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1),
+        dark: UIColor(red: 0.055, green: 0.055, blue: 0.063, alpha: 1)
     )
     static let teslaCardBackground = dynamic(
-        light: UIColor(red: 0.995, green: 0.995, blue: 1.0, alpha: 1),
-        dark: UIColor(red: 0.075, green: 0.08, blue: 0.092, alpha: 1)
+        light: UIColor.white,
+        dark: UIColor(red: 0.105, green: 0.105, blue: 0.114, alpha: 1)
     )
     static let teslaControlBackground = dynamic(
-        light: UIColor(red: 0.91, green: 0.925, blue: 0.94, alpha: 1),
-        dark: UIColor(red: 0.125, green: 0.135, blue: 0.152, alpha: 1)
+        light: UIColor(red: 0.898, green: 0.898, blue: 0.918, alpha: 1),
+        dark: UIColor(red: 0.145, green: 0.145, blue: 0.157, alpha: 1)
     )
     static let teslaPrimaryText = dynamic(
-        light: UIColor(red: 0.055, green: 0.065, blue: 0.08, alpha: 1),
-        dark: UIColor(red: 0.94, green: 0.95, blue: 0.965, alpha: 1)
+        light: UIColor.black,
+        dark: UIColor(red: 0.894, green: 0.886, blue: 0.894, alpha: 1)
     )
     static let teslaSecondaryText = dynamic(
-        light: UIColor(red: 0.42, green: 0.45, blue: 0.49, alpha: 1),
-        dark: UIColor(red: 0.62, green: 0.65, blue: 0.69, alpha: 1)
+        light: UIColor(red: 0.42, green: 0.42, blue: 0.44, alpha: 1),
+        dark: UIColor(red: 0.765, green: 0.773, blue: 0.851, alpha: 1)
     )
     static let teslaGreen = dynamic(
-        light: UIColor(red: 0.13, green: 0.82, blue: 0.28, alpha: 1),
-        dark: UIColor(red: 0.20, green: 0.93, blue: 0.38, alpha: 1)
+        light: UIColor(red: 0.0, green: 0.478, blue: 1.0, alpha: 1),
+        dark: UIColor(red: 0.039, green: 0.518, blue: 1.0, alpha: 1)
     )
     static let teslaActionThumb = dynamic(
-        light: UIColor(red: 0.055, green: 0.065, blue: 0.08, alpha: 1),
-        dark: UIColor(red: 0.13, green: 0.82, blue: 0.28, alpha: 1)
+        light: UIColor(red: 0.718, green: 0.769, blue: 1.0, alpha: 1),
+        dark: UIColor(red: 0.718, green: 0.769, blue: 1.0, alpha: 1)
     )
     static let teslaHairline = dynamic(
-        light: UIColor(red: 0, green: 0, blue: 0, alpha: 0.06),
+        light: UIColor(red: 0.235, green: 0.235, blue: 0.263, alpha: 0.20),
         dark: UIColor(red: 1, green: 1, blue: 1, alpha: 0.10)
     )
 
@@ -4933,17 +7307,27 @@ extension Color {
 struct NinePlusCardStyle: ViewModifier {
     var cornerRadius: CGFloat = 24
     var padding: CGFloat? = nil
-    var shadowOpacity: Double = 0.05
+    var shadowOpacity: Double = 0.08
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let card = content
-            .background(Color.teslaCardBackground)
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .background(.thinMaterial, in: shape)
             .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(Color.teslaHairline, lineWidth: 1)
+                shape
+                    .fill(LinearGradient(
+                        colors: [.white.opacity(0.16), .white.opacity(0.03)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ))
+                    .allowsHitTesting(false)
             }
-            .shadow(color: Color.black.opacity(shadowOpacity), radius: 14, x: 0, y: 8)
+            .clipShape(shape)
+            .overlay {
+                shape
+                    .stroke(Color.teslaHairline.opacity(0.9), lineWidth: 0.8)
+            }
+            .shadow(color: Color.black.opacity(shadowOpacity), radius: 22, x: 0, y: 12)
 
         if let padding {
             card.padding(padding)
@@ -4971,7 +7355,7 @@ private struct VehicleRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                VehicleImage(vehicle: snapshot.vehicle, size: 48)
+                VehicleImage(urlString: snapshot.vehicle.imageURLString, size: 48)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(snapshot.vehicle.name)
@@ -5007,11 +7391,7 @@ private struct VehicleRow: View {
 }
 
 private func formatDate(_ date: Date) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "zh_CN")
-    formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
-    formatter.dateFormat = "yyyy-MM-dd HH:mm"
-    return formatter.string(from: date)
+    TripListFormatters.rideDate.string(from: date)
 }
 
 private func formatTime(_ date: Date) -> String {
@@ -5151,6 +7531,9 @@ private func compactVehicleStatusText(_ state: NinebotVehicleState) -> String {
     if state.isCharging == true {
         return "充电中"
     }
+    if state.isPoweredOn == true {
+        return "已上电"
+    }
     if state.isLocked == true {
         return "已上锁"
     }
@@ -5191,7 +7574,6 @@ private func friendlyRawFieldName(_ key: String) -> String {
         "battery_temp": "电池温度",
         "batteryTemp": "电池温度",
         "barrel_lock_status": "座桶锁状态",
-        "ble_name": "蓝牙名称",
         "bat_voltage": "电池电压",
         "batVoltage": "电池电压",
         "bat_temperature": "电池温度",
@@ -5299,6 +7681,8 @@ private func friendlyRawFieldName(_ key: String) -> String {
 
 private struct EmptyDashboardView: View {
     var hasConfiguration: Bool
+    var isLoading: Bool = false
+    var onRetry: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 16) {
@@ -5306,16 +7690,34 @@ private struct EmptyDashboardView: View {
                 .font(.system(size: 42, weight: .semibold))
                 .foregroundStyle(.secondary)
 
-            Text(hasConfiguration ? "暂无车辆数据" : "未配置服务器")
+            Text(hasConfiguration ? "暂无车辆数据" : "未配置代理")
                 .font(.headline)
 
-            Text(hasConfiguration ? "刷新后会显示九号车辆状态" : "到“我的”填写服务器地址并绑定账号后即可读取车辆")
+            Text(hasConfiguration ? "将优先显示上次缓存，并在回到前台时自动刷新车辆状态" : "到“我的”填写代理地址并登录后即可读取车辆")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+
+            if hasConfiguration {
+                Button(action: onRetry) {
+                    HStack(spacing: 7) {
+                        if isLoading { ProgressView().tint(.white) }
+                        Image(systemName: "arrow.clockwise")
+                        Text(isLoading ? "正在刷新" : "点击重试")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 11)
+                    .background(Color.teslaGreen, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(isLoading)
+                .accessibilityHint("也支持在页面顶部下拉刷新")
+            }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 54)
+        .padding(.vertical, 42)
         .padding(.horizontal, 20)
         .background(Color.teslaCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -5323,11 +7725,11 @@ private struct EmptyDashboardView: View {
 }
 
 private struct VehicleImage: View {
-    var urlString: String? = nil
-    var vehicle: NinebotVehicleInfo? = nil
+    var urlString: String?
+    var sn: String?
     var size: CGFloat
     var showsBackground = true
-    @Environment(\.colorScheme) private var colorScheme
+    @State private var cachedImage: UIImage?
 
     var body: some View {
         ZStack {
@@ -5336,7 +7738,7 @@ private struct VehicleImage: View {
                     .fill(Color(.tertiarySystemGroupedBackground))
             }
 
-            if let urlString = effectiveURLString, let url = URL(string: urlString) {
+            if let urlString, let url = URL(string: urlString) {
                 AsyncImage(url: url) { phase in
                     switch phase {
                     case .success(let image):
@@ -5347,8 +7749,9 @@ private struct VehicleImage: View {
                     case .failure:
                         fallbackImage
                     case .empty:
-                        ProgressView()
-                            .controlSize(.small)
+                        // 不再让 ProgressView 永久占据车辆区域；网络图片加载期间
+                        // 先显示缓存或内置车辆图，避免用户看到空白主页。
+                        fallbackImage
                     @unknown default:
                         fallbackImage
                     }
@@ -5358,16 +7761,28 @@ private struct VehicleImage: View {
             }
         }
         .frame(width: size, height: size)
+        .task(id: sn) {
+            guard let sn, !sn.isEmpty else { return }
+            guard let data = NinebotSharedStore().loadVehicleImageData(sn: sn),
+                  let image = UIImage(data: data) else { return }
+            cachedImage = image
+        }
     }
 
-    private var effectiveURLString: String? {
-        vehicle?.imageURLString(prefersDarkImage: colorScheme == .dark) ?? urlString
-    }
-
+    @ViewBuilder
     private var fallbackImage: some View {
-        Image(systemName: "bolt.car.fill")
-            .font(.system(size: size * 0.38, weight: .semibold))
-            .foregroundStyle(.secondary)
+        if let cachedImage {
+            Image(uiImage: cachedImage)
+                .resizable()
+                .scaledToFit()
+                .padding(6)
+        } else {
+            Image("LoginVehicle")
+                .resizable()
+                .scaledToFit()
+                .padding(size * 0.08)
+                .opacity(0.92)
+        }
     }
 }
 

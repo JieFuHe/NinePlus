@@ -5,25 +5,68 @@ enum NinebotAppGroup {
     static let identifier = "group.com.example.NineBotPlus"
 }
 
-enum NinebotPendingAppRoute: String, Codable {
-    case dashboard
-    case trips
-    case recording
-    case settings
+/// Build-time connection values. The app exposes only the NinePlus login.
+/// No installation access token or official Ninebot password is embedded.
+enum NinebotAppRuntimeConfiguration {
+    static let baseURL: String = {
+        let value = Bundle.main.object(forInfoDictionaryKey: "NINEPLUS_BASE_URL") as? String
+        return value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? value!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : NinebotProxyConfiguration.defaultPlatformURL
+    }()
 }
 
-struct NinebotLiveActivityPushTokenRecord: Codable, Equatable, Identifiable {
-    var activityID: String
-    var token: String
-    var vehicleSN: String?
-    var updatedAt: Date
+enum NinebotDataSourceMode: String, Codable, CaseIterable, Identifiable {
+    case proxy
+    case platform
 
-    var id: String { activityID }
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .proxy: return "ninecli 代理"
+        case .platform: return "NinePlus 服务器"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .proxy: return "代理"
+        case .platform: return "服务器"
+        }
+    }
+
+    var endpointPlaceholder: String {
+        switch self {
+        case .proxy: return "http://127.0.0.1:18009"
+        case .platform: return "http://服务器IP:19009"
+        }
+    }
+
+    var tokenPlaceholder: String {
+        switch self {
+        case .proxy: return "ninecli 设置了 Token 才填写"
+        case .platform: return "后台设置了 App Bearer Token 才填写"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .proxy: return "server.rack"
+        case .platform: return "cloud.fill"
+        }
+    }
 }
 
-struct NinebotServerConfiguration: Codable, Equatable {
+struct NinebotProxyConfiguration: Codable, Equatable {
+    // The personal NinePlus deployment is the default endpoint for this build.
+    // Users can still replace it in Connection Settings for another server.
+    static let defaultPlatformURL = "https://9hao.ligangs2025.top:16689"
+
     var baseURLString: String
-    var bearerToken: String
+    /// Kept for decoding older installations. New builds authenticate with
+    /// the per-user NinePlus session instead of a deployment-wide token.
+    var bearerToken: String = ""
     var appSessionToken: String? = nil
 
     var baseURL: URL? {
@@ -45,6 +88,10 @@ struct NinebotServerConfiguration: Codable, Equatable {
     }
 }
 
+/// Compatibility name used by the server-backed background and widget clients.
+/// The app and extensions share one persisted configuration model.
+typealias NinebotServerConfiguration = NinebotProxyConfiguration
+
 struct NinebotLoginResult: Codable, Equatable {
     var uuid: String?
     var phone: String?
@@ -53,108 +100,6 @@ struct NinebotLoginResult: Codable, Equatable {
     var businessUID: String?
     var accountID: Int?
     var sessionToken: String?
-}
-
-struct NinebotRefreshEvent: Codable, Equatable {
-    var source: String
-    var operation: String
-    var startedAt: Date
-    var endedAt: Date
-    var success: Bool
-    var message: String?
-
-    var durationSeconds: Double {
-        max(endedAt.timeIntervalSince(startedAt), 0)
-    }
-}
-
-struct NinebotVehicleInfo: Codable, Equatable, Identifiable {
-    var sn: String
-    var name: String
-    var model: String
-    var imageURLString: String?
-    var raw: [String: JSONValue]?
-
-    var id: String { sn }
-
-    var vin: String? {
-        firstRawString(["vin", "VIN", "vehicle_vin", "vehicleVin", "car_vin", "carVin"])
-    }
-
-    var identifierSummaryText: String {
-        if let vin, !vin.isEmpty {
-            return "SN \(sn) · VIN \(vin)"
-        }
-        return "SN \(sn)"
-    }
-
-    var authDate: Date? {
-        firstRawDate(["auth_date", "authDate", "bind_time", "bindTime", "created_at", "createdAt"])
-    }
-
-    func imageURLString(prefersDarkImage: Bool) -> String? {
-        let preferredKeys: [String]
-        let fallbackKeys: [String]
-        if prefersDarkImage {
-            preferredKeys = ["v6_dark_img_url", "v6DarkImgUrl", "dark_img_url", "darkImgUrl"]
-            fallbackKeys = ["v6_light_img_url", "v6LightImgUrl", "img_url", "imgUrl", "img", "image_url", "imageUrl"]
-        } else {
-            preferredKeys = ["v6_light_img_url", "v6LightImgUrl", "light_img_url", "lightImgUrl", "img_url", "imgUrl", "img", "image_url", "imageUrl"]
-            fallbackKeys = ["v6_dark_img_url", "v6DarkImgUrl", "dark_img_url", "darkImgUrl"]
-        }
-        return firstRawString(preferredKeys) ?? firstRawString(fallbackKeys) ?? imageURLString
-    }
-
-    private func firstRawString(_ keys: [String]) -> String? {
-        guard let raw else { return nil }
-        for key in keys {
-            if let value = raw[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
-                return value
-            }
-        }
-        return nil
-    }
-
-    private func firstRawDate(_ keys: [String]) -> Date? {
-        guard let raw else { return nil }
-        for key in keys {
-            guard let value = raw[key] else { continue }
-            if let date = Self.rawDateValue(value) {
-                return date
-            }
-        }
-        return nil
-    }
-
-    private static func rawDateValue(_ value: JSONValue) -> Date? {
-        if let number = value.doubleValue {
-            return epochDateValue(number)
-        }
-
-        guard let string = value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !string.isEmpty else {
-            return nil
-        }
-        if let number = Double(string) {
-            return epochDateValue(number)
-        }
-        return nil
-    }
-
-    private static func epochDateValue(_ number: Double) -> Date? {
-        guard number > 0 else { return nil }
-        let seconds = number > 1_000_000_000_000 ? number / 1000 : number
-        let date = Date(timeIntervalSince1970: seconds)
-        return date.timeIntervalSince1970 > 0 ? date : nil
-    }
-}
-
-enum NinebotVehicleHealthLevel: String, Codable, Equatable {
-    case good
-    case attention
-    case critical
-    case charging
-    case unknown
 }
 
 enum NinebotBatteryChemistry: String, Codable, CaseIterable, Identifiable {
@@ -209,18 +154,8 @@ struct NinebotBatteryChemistryInfo: Codable, Equatable {
     }
 
     private static func numberText(_ value: Double) -> String {
-        if value.rounded() == value {
-            return String(Int(value))
-        }
-        return String(format: "%.1f", value)
+        value.rounded() == value ? String(Int(value)) : String(format: "%.1f", value)
     }
-}
-
-struct NinebotVehicleHealth: Codable, Equatable {
-    var level: NinebotVehicleHealthLevel
-    var title: String
-    var message: String
-    var systemImage: String
 }
 
 struct NinebotServerRangePrediction: Codable, Equatable {
@@ -263,6 +198,163 @@ struct NinebotServerPrediction: Codable, Equatable {
     var charging: NinebotServerChargingPrediction
 }
 
+struct NinePlusPortalLoginResult: Codable, Equatable {
+    var username: String
+    var sessionToken: String?
+    var expiresAt: Double?
+    var officialAccountBound: Bool
+    var officialAccount: String?
+
+    // Server readiness is represented by officialAccountBound for backward
+    // compatibility with older app builds. The cloud account itself is not
+    // a device login anymore.
+}
+
+struct NinebotRefreshEvent: Codable, Equatable {
+    var source: String
+    var operation: String
+    var startedAt: Date
+    var endedAt: Date
+    var success: Bool
+    var message: String?
+
+    var durationSeconds: Double {
+        max(endedAt.timeIntervalSince(startedAt), 0)
+    }
+}
+
+struct NinebotVehicleInfo: Codable, Equatable, Identifiable {
+    var sn: String
+    var name: String
+    var model: String
+    var imageURLString: String?
+    var raw: [String: JSONValue]?
+
+    var id: String { sn }
+
+    var vin: String? {
+        firstRawString(["vin", "VIN", "vehicle_vin", "vehicleVin", "car_vin", "carVin"])
+    }
+
+    var identifierSummaryText: String {
+        if let vin, !vin.isEmpty {
+            return "SN \(sn) · VIN \(vin)"
+        }
+        return "SN \(sn)"
+    }
+
+    var authDate: Date? {
+        firstRawDate(["auth_date", "authDate", "bind_time", "bindTime", "created_at", "createdAt"])
+    }
+
+    private func firstRawString(_ keys: [String]) -> String? {
+        guard let raw else { return nil }
+        for key in keys {
+            if let value = raw[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+                return value
+            }
+        }
+        return nil
+    }
+
+    private func firstRawDate(_ keys: [String]) -> Date? {
+        guard let raw else { return nil }
+        for key in keys {
+            guard let value = raw[key] else { continue }
+            if let date = Self.rawDateValue(value) {
+                return date
+            }
+        }
+        return nil
+    }
+
+    private static func rawDateValue(_ value: JSONValue) -> Date? {
+        if let number = value.doubleValue {
+            return epochDateValue(number)
+        }
+
+        guard let string = value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !string.isEmpty else {
+            return nil
+        }
+        if let number = Double(string) {
+            return epochDateValue(number)
+        }
+        return nil
+    }
+
+    private static func epochDateValue(_ number: Double) -> Date? {
+        guard number > 0 else { return nil }
+        let seconds = number > 1_000_000_000_000 ? number / 1000 : number
+        let date = Date(timeIntervalSince1970: seconds)
+        return date.timeIntervalSince1970 > 0 ? date : nil
+    }
+}
+
+enum NinebotVehicleHealthLevel: String, Codable, Equatable {
+    case good
+    case attention
+    case critical
+    case charging
+    case unknown
+}
+
+struct NinebotVehicleHealth: Codable, Equatable {
+    var level: NinebotVehicleHealthLevel
+    var title: String
+    var message: String
+    var systemImage: String
+}
+
+enum NinebotVehicleEventType: String, Codable, Equatable {
+    case alarm
+    case chargeStarted
+    case chargeEnded
+    case rideStarted
+    case rideEnded
+
+    var title: String {
+        switch self {
+        case .alarm: return "车辆报警"
+        case .chargeStarted: return "开始充电"
+        case .chargeEnded: return "充电结束"
+        case .rideStarted: return "开始骑行"
+        case .rideEnded: return "骑行结束"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .alarm: return "exclamationmark.triangle.fill"
+        case .chargeStarted: return "bolt.batteryblock.fill"
+        case .chargeEnded: return "checkmark.bolt.fill"
+        case .rideStarted: return "figure.outdoor.cycle"
+        case .rideEnded: return "flag.checkered"
+        }
+    }
+}
+
+struct NinebotVehicleEvent: Codable, Equatable, Identifiable {
+    var id: String
+    var vehicleSN: String
+    var vehicleName: String
+    var type: NinebotVehicleEventType
+    var title: String
+    var detail: String
+    var occurredAt: Date
+    var latitude: Double?
+    var longitude: Double?
+    var durationMinutes: Double?
+    var chargingPower: Double?
+    var batteryTemperature: Double?
+    var voltage: Double?
+
+    var hasCoordinate: Bool {
+        guard let latitude, let longitude else { return false }
+        return abs(latitude) <= 90 && abs(longitude) <= 180
+    }
+}
+
 struct NinebotRideRecord: Codable, Equatable, Identifiable {
     var id: String
     var startedAt: Date?
@@ -273,6 +365,16 @@ struct NinebotRideRecord: Codable, Equatable, Identifiable {
     var durationMinutes: Double?
     var speed: Double?
     var raw: [String: JSONValue]?
+
+    var maximumSpeedFromRaw: Double? {
+        guard let raw else { return nil }
+        for key in ["max_speed", "maxSpeed", "highest_speed", "highestSpeed", "peak_speed", "peakSpeed", "top_speed", "topSpeed"] {
+            if let value = raw[key]?.doubleValue, value > 0, value <= 120 {
+                return value
+            }
+        }
+        return nil
+    }
 }
 
 struct NinebotTravelPage: Equatable {
@@ -283,6 +385,12 @@ struct NinebotTravelPage: Equatable {
     var hasMore: Bool
     var records: [NinebotRideRecord]
     var raw: JSONValue
+    /// Diagnostics from the server tell the UI whether an empty page really
+    /// means an empty month or whether rows were returned but lacked a time
+    /// field that the normalizer could safely use.
+    var sourceRecordCount: Int = 0
+    var excludedWithoutStartTime: Int = 0
+    var upstreamComplete: Bool = false
 }
 
 struct NinebotRideDetail: Codable, Equatable, Identifiable {
@@ -338,6 +446,16 @@ extension NinebotRideDetail {
     }
 
     private static func bestTrackPoints(from value: JSONValue) -> [NinebotInterfaceTrackPoint] {
+        // The backend's normalized `track` is already GCJ-02 for MapKit and
+        // retains `speed_kmh`. Do not run it through WGS-84 → GCJ-02 a second
+        // time: doing so shifts every route by hundreds of metres in China.
+        if let object = value.objectValue,
+           let track = object["track"],
+           object["coordinate_system"]?.stringValue?.lowercased() == "gcj02" {
+            let points = normalizedGCJTrackPoints(from: track)
+            if points.count > 1 { return points }
+        }
+
         let candidateValues = trackCandidateValues(from: value)
         let parsedCandidates = candidateValues
             .map { trackPoints(from: $0) }
@@ -398,6 +516,57 @@ extension NinebotRideDetail {
 
         collect(value)
         return values
+    }
+
+    /// The NinePlus backend publishes `track` as `[latitude, longitude]` in
+    /// GCJ-02. These are already the coordinates MapKit should display, so
+    /// parse them without coordinate conversion.
+    private static func normalizedGCJTrackPoints(from value: JSONValue) -> [NinebotInterfaceTrackPoint] {
+        guard let array = value.arrayValue else { return [] }
+
+        let points = array.enumerated().compactMap { index, value -> NinebotInterfaceTrackPoint? in
+            let latitude: Double?
+            let longitude: Double?
+            let speed: Double?
+            let auxiliary: Double?
+
+            if let object = value.objectValue {
+                latitude = firstDouble(["latitude", "lat", "gcj_lat", "gcjLat", "gcj02_lat", "gcj02Lat", "y"], in: object)
+                longitude = firstDouble(["longitude", "lon", "lng", "gcj_lng", "gcjLon", "gcj02_lng", "gcj02Lng", "x"], in: object)
+                speed = normalizedSpeed(firstDouble(["speed_kmh", "speedKmh", "speed", "spd", "velocity", "v"], in: object))
+                auxiliary = firstDouble(["distance_meters", "distance", "mileage", "direction", "bearing", "heading", "course", "angle"], in: object)
+            } else if let pair = value.arrayValue {
+                let numbers = pair.compactMap(\.doubleValue)
+                guard numbers.count >= 2 else { return nil }
+                if abs(numbers[0]) > 90, abs(numbers[1]) <= 90 {
+                    latitude = numbers[1]
+                    longitude = numbers[0]
+                } else {
+                    latitude = numbers[0]
+                    longitude = numbers[1]
+                }
+                speed = normalizedSpeed(numbers.count >= 3 ? numbers[2] : nil)
+                auxiliary = numbers.count >= 4 ? numbers[3] : nil
+            } else {
+                return nil
+            }
+
+            guard let latitude, let longitude,
+                  (-90...90).contains(latitude),
+                  (-180...180).contains(longitude) else {
+                return nil
+            }
+
+            return NinebotInterfaceTrackPoint(
+                id: "gcj-\(index)-\(Int((latitude * 1_000_000).rounded()))-\(Int((longitude * 1_000_000).rounded()))",
+                latitude: latitude,
+                longitude: longitude,
+                speedKmh: speed,
+                auxiliaryValue: auxiliary
+            )
+        }
+
+        return deduplicated(points)
     }
 
     private static func trackPoints(from value: JSONValue) -> [NinebotInterfaceTrackPoint] {
@@ -774,8 +943,15 @@ extension NinebotRideRecord {
             return "id:\(explicitIdentifier)"
         }
 
-        if let rawStart = firstRawText(["start_time", "startTime", "begin_time", "beginTime", "stime", "date", "day", "create_time", "createTime"]) {
-            let rawEnd = firstRawText(["end_time", "endTime", "stop_time", "stopTime", "etime", "finish_time", "finishTime"]) ?? "none"
+        if let rawStart = firstRawText([
+            "start_time", "startTime", "start_at", "startAt", "start_timestamp", "startTimestamp",
+            "begin_time", "beginTime", "begin_at", "beginAt", "begin_timestamp", "beginTimestamp",
+            "travel_start_time", "travelStartTime", "ride_start_time", "rideStartTime", "stime"
+        ]) {
+            let rawEnd = firstRawText([
+                "end_time", "endTime", "end_at", "endAt", "end_timestamp", "endTimestamp",
+                "stop_time", "stopTime", "finish_time", "finishTime", "travel_end_time", "travelEndTime", "etime"
+            ]) ?? "none"
             let rawMileage = firstRawText(["mileages", "mileage", "distance", "rideMileage"]) ?? Self.metricText(mileage, scale: 100)
             let rawUsed = firstRawText(["used_electricity", "usedElectricity", "usedElectric", "useElectricity"]) ?? Self.metricText(usedElectricity, scale: 100)
             return "raw:start=\(rawStart)|end=\(rawEnd)|km=\(rawMileage)|used=\(rawUsed)"
@@ -974,6 +1150,9 @@ struct NinebotVehicleState: Codable, Equatable {
     var batteryTemperature: Double?
     var batteryCycleCount: Int?
     var chargingPower: Double?
+    /// Interface-provided peak speed for the current/history data.
+    /// Kept optional so older cached dashboards continue to decode.
+    var interfaceMaximumSpeed: Double?
     var endurance: Double?
     var aiEstimatedMileage: Double?
     var isCharging: Bool?
@@ -992,11 +1171,98 @@ struct NinebotVehicleState: Codable, Equatable {
     var lastUsedElectricity: Double?
     var rideRecords: [NinebotRideRecord]?
     var dailyMileageRecords: [NinebotDailyMileageRecord]?
+    /// Optional server-side prediction payload; older cached dashboards decode without it.
+    var serverPrediction: NinebotServerPrediction?
     var updatedAt: Date
     var rawStatus: [String: JSONValue]?
     var rawTravel: [String: JSONValue]?
     var rawBattery: [String: JSONValue]?
-    var serverPrediction: NinebotServerPrediction? = nil
+
+    /// Some firmware exposes charging current under the battery/status payload.
+    /// Keep it optional because many Ninebot endpoints do not return it.
+    var batteryCurrent: Double? {
+        let keys = ["current", "battery_current", "batteryCurrent", "charging_current", "chargingCurrent", "amp", "amps"]
+        for source in [rawBattery, rawStatus] {
+            guard let source else { continue }
+            if let value = keys.compactMap({ source[$0]?.doubleValue }).first(where: { $0.isFinite }) {
+                return value
+            }
+        }
+        return nil
+    }
+
+    /// Best-known nominal battery capacity in Wh. Prefer the server prediction
+    /// (which is configured per vehicle), then fall back to raw BMS fields.
+    var batteryCapacityWh: Double? {
+        if let value = serverPrediction?.batteryChemistry?.capacityWh, value > 0 { return value }
+        let keys = ["capacity_wh", "capacityWh", "battery_capacity_wh", "batteryCapacityWh", "energy_capacity_wh", "energyCapacityWh"]
+        for source in [rawBattery, rawStatus, rawTravel] {
+            guard let source else { continue }
+            if let value = keys.compactMap({ source[$0]?.doubleValue }).first(where: { $0 > 0 }) {
+                return value
+            }
+        }
+        let voltageKeys = ["nominal_voltage", "nominalVoltage", "battery_voltage", "batteryVoltage", "voltage", "volt"]
+        let ahKeys = ["capacity_ah", "capacityAh", "battery_capacity_ah", "batteryCapacityAh", "rated_ah", "ratedAh"]
+        for source in [rawBattery, rawStatus, rawTravel] {
+            guard let source,
+                  let voltage = voltageKeys.compactMap({ source[$0]?.doubleValue }).first(where: { $0 > 0 }),
+                  let ampHours = ahKeys.compactMap({ source[$0]?.doubleValue }).first(where: { $0 > 0 }) else { continue }
+            return voltage * ampHours
+        }
+        return nil
+    }
+
+    /// Stored energy, expressed in kWh (one kWh is one degree of electricity).
+    /// This deliberately does not treat the battery percentage as kWh.
+    var storedEnergyKWh: Double? {
+        guard let battery, let capacity = batteryCapacityWh, capacity > 0 else { return nil }
+        return capacity * min(max(Double(battery), 0), 100) / 100 / 1000
+    }
+
+    var storedEnergyText: String {
+        guard let storedEnergyKWh else { return "容量未返回" }
+        return "当前储存 \(Self.numberText(storedEnergyKWh, maximumFractionDigits: 2)) kWh"
+    }
+
+    /// Some firmware exposes the in-progress trip distance under status rather
+    /// than in the completed-travel list. Deliberately exclude the ambiguous
+    /// generic `mileage` key here: on several firmwares it is the odometer, not
+    /// this ride's distance.
+    var liveRideMileage: Double? {
+        let keys = [
+            "current_mileage", "currentMileage",
+            "trip_mileage", "tripMileage",
+            "ride_mileage", "rideMileage",
+            "driving_mileage", "drivingMileage",
+            "last_mileage", "lastMileage"
+        ]
+        for source in [rawStatus, rawTravel] {
+            guard let source else { continue }
+            var sources = [source]
+            for containerKey in ["status", "vehicle_status", "vehicleStatus", "travel", "data"] {
+                if let nested = source[containerKey]?.objectValue {
+                    sources.append(nested)
+                }
+            }
+            for candidate in sources {
+                if let value = keys.compactMap({ candidate[$0]?.doubleValue }).first(where: { $0 >= 0 }) {
+                    return value
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Prefer the current-trip field while the vehicle is riding; the travel
+    /// endpoint normally lags until a ride is completed. Once parked, show the
+    /// latest completed trip instead.
+    var rideMileageForDisplay: Double? {
+        if isRideActive {
+            return liveRideMileage ?? lastMileage ?? rides.first?.mileage
+        }
+        return lastMileage ?? liveRideMileage ?? rides.first?.mileage
+    }
 
     var batteryText: String {
         guard let battery else { return "--%" }
@@ -1009,44 +1275,73 @@ struct NinebotVehicleState: Codable, Equatable {
     }
 
     var batteryVoltageText: String {
-        guard let batteryVoltage else { return "接口未返回" }
+        guard let batteryVoltage else { return "--" }
         return "\(Self.numberText(batteryVoltage, maximumFractionDigits: 1)) V"
     }
 
     var batteryTemperatureText: String {
-        guard let batteryTemperature else { return "接口未返回" }
+        guard let batteryTemperature else { return "--" }
         return "\(Self.numberText(batteryTemperature, maximumFractionDigits: 1)) °C"
     }
 
     var batteryCycleCountText: String {
-        guard let batteryCycleCount else { return "接口未返回" }
+        guard let batteryCycleCount else { return "--" }
         return "\(batteryCycleCount) 次"
     }
 
     var chargingPowerText: String {
-        guard let chargingPower else { return "接口未返回" }
+        guard let chargingPower else { return "--" }
         return "\(Self.numberText(chargingPower, maximumFractionDigits: 0)) W"
     }
 
-    var enduranceText: String {
-        guard let estimatedMileage = localEstimatedMileage ?? endurance else { return "-- km" }
-        return "\(Self.decimalFormatter.string(from: NSNumber(value: estimatedMileage)) ?? "--") km"
-    }
-
-    var officialEstimatedMileage: Double? {
-        if let endurance {
-            return max(endurance, 0)
+    /// Current speed reported by the live status payload when the cloud interface provides it.
+    var currentSpeedKmh: Double? {
+        let keys = ["speed", "spd", "speed_kmh", "speedKmh", "velocity", "current_speed", "currentSpeed"]
+        for source in [rawStatus, rawTravel, rawBattery] {
+            guard let source else { continue }
+            for key in keys {
+                if let value = source[key]?.doubleValue, value.isFinite, value >= 0, value <= 120 {
+                    return value
+                }
+            }
         }
         return nil
     }
 
-    var officialEstimatedMileageText: String {
-        guard let officialEstimatedMileage else { return "接口未返回" }
-        return "\(Self.numberText(officialEstimatedMileage, maximumFractionDigits: 1)) km"
+    var currentSpeedText: String {
+        guard let currentSpeedKmh else { return "--" }
+        return "\(Self.numberText(currentSpeedKmh, maximumFractionDigits: 0)) km/h"
+    }
+
+    /// Server-provided movement status. Prefer explicit interface fields; a
+    /// positive live speed is only a fallback and never treats “unlocked” as
+    /// moving.
+    var isRiding: Bool? {
+        let keys = ["isRiding", "riding", "is_riding", "isMoving", "moving", "is_moving", "inMotion", "in_motion", "driving"]
+        for source in [rawStatus, rawTravel, rawBattery] {
+            guard let source else { continue }
+            for key in keys {
+                if let value = source[key]?.boolValue { return value }
+            }
+        }
+        if let currentSpeedKmh, currentSpeedKmh >= 3 { return true }
+        return nil
+    }
+
+    /// The presentation state used by the home screen. An unlocked vehicle is
+    /// ready for riding even while its live speed is 0; charging takes priority
+    /// and is never shown as a riding state.
+    var isRideActive: Bool {
+        isCharging != true && (isRiding == true || isLocked == false)
+    }
+
+    var enduranceText: String {
+        guard let endurance else { return "-- km" }
+        return "\(Self.decimalFormatter.string(from: NSNumber(value: endurance)) ?? "--") km"
     }
 
     var aiEstimatedMileageText: String {
-        guard let aiEstimatedMileage else { return "接口未返回" }
+        guard let aiEstimatedMileage else { return "--" }
         return "\(Self.numberText(aiEstimatedMileage, maximumFractionDigits: 1)) km"
     }
 
@@ -1077,8 +1372,8 @@ struct NinebotVehicleState: Codable, Equatable {
     }
 
     var remainingChargeTimeText: String {
-        guard let minutes = serverRemainingChargeMinutes ?? remainingChargeTime else { return "未知" }
-        return Self.durationText(minutes: minutes)
+        guard let remainingChargeTime else { return "未知" }
+        return Self.durationText(minutes: remainingChargeTime)
     }
 
     var estimatedChargeTo80Minutes: Double? {
@@ -1088,7 +1383,7 @@ struct NinebotVehicleState: Codable, Equatable {
         let level = min(max(Double(battery), 0), 100)
         guard level < 80 else { return 0 }
 
-        let minutes = (80 - level) * (serverPrediction?.charging.fastMinutesPerPercent ?? Self.fastMinutesPerPercent)
+        let minutes = (80 - level) * Self.fastMinutesPerPercent
         return (minutes / 5).rounded(.up) * 5
     }
 
@@ -1107,9 +1402,6 @@ struct NinebotVehicleState: Codable, Equatable {
 
     var estimatedFullChargeMinutes: Double? {
         guard isCharging == true else { return nil }
-        if let serverRemainingChargeMinutes {
-            return max(serverRemainingChargeMinutes, 0)
-        }
         guard let battery else { return remainingChargeTime }
 
         let level = min(max(Double(battery), 0), 100)
@@ -1131,9 +1423,6 @@ struct NinebotVehicleState: Codable, Equatable {
     var estimatedFullChargeClockText: String {
         guard isCharging == true, let estimatedFullChargeMinutes else { return "--" }
         guard estimatedFullChargeMinutes > 0 else { return "已充满" }
-        if let estimatedFullAt = serverPrediction?.charging.estimatedFullAt {
-            return Self.clockFormatter.string(from: estimatedFullAt)
-        }
         return Self.clockFormatter.string(from: updatedAt.addingTimeInterval(estimatedFullChargeMinutes * 60))
     }
 
@@ -1150,14 +1439,13 @@ struct NinebotVehicleState: Codable, Equatable {
     }
 
     var isFullyCharged: Bool {
-        guard let battery else { return false }
-        return battery >= 100
+        if let battery, battery >= 100 {
+            return true
+        }
+        return isCharging == true && estimatedFullChargeMinutes == 0
     }
 
     var estimatedChargingSpeedKmh: Double? {
-        if let serverSpeed = serverPrediction?.charging.estimatedSpeedKmh, serverSpeed > 0 {
-            return serverSpeed
-        }
         guard isCharging == true,
               let battery,
               battery < 100,
@@ -1193,11 +1481,6 @@ struct NinebotVehicleState: Codable, Equatable {
     }
 
     var rangePerBatteryPercent: Double? {
-        if usesServerAlgorithmEstimate,
-           let serverKmPerPercent = serverPrediction?.range.kmPerPercent,
-           serverKmPerPercent > 0 {
-            return serverKmPerPercent
-        }
         guard let battery, battery > 0, let endurance else { return nil }
         return max(endurance, 0) / Double(battery)
     }
@@ -1208,27 +1491,35 @@ struct NinebotVehicleState: Codable, Equatable {
     }
 
     var observedKmPerBatteryPercent: Double? {
-        if usesServerAlgorithmEstimate,
-           let serverKmPerPercent = serverPrediction?.range.kmPerPercent,
-           serverKmPerPercent > 0 {
-            return serverKmPerPercent
-        }
-        return nil
+        let samples = observedRangeSamples
+        let totalWeight = samples.reduce(0) { $0 + $1.weightedBattery }
+        guard totalWeight > 0 else { return nil }
+        let weightedMileage = samples.reduce(0) { $0 + $1.weightedMileage }
+        return weightedMileage / totalWeight
     }
 
     var observedRangeSampleCount: Int {
-        if let serverCount = serverPrediction?.range.sampleCount,
-           serverCount > 0 {
-            return serverCount
-        }
-        return 0
+        observedRangeSamples.count
     }
 
     var rangeEstimateAccuracy: Double? {
-        if let serverAccuracy = serverPrediction?.range.accuracyPercent {
-            return min(max(serverAccuracy / 100, 0), 1)
+        let ratios = observedRangeRatios
+        guard !ratios.isEmpty else { return nil }
+
+        let consistencyScore = observedRangeConsistencyScore ?? 0.55
+
+        let sampleScore = min(Double(ratios.count) / 10, 1)
+        let comparisonScore: Double
+        if let observedEstimatedMileage, let interfaceEstimatedMileage {
+            let denominator = max(max(observedEstimatedMileage, interfaceEstimatedMileage), 1)
+            let delta = abs(observedEstimatedMileage - interfaceEstimatedMileage) / denominator
+            comparisonScore = max(0, 1 - min(delta, 0.7) / 0.7)
+        } else {
+            comparisonScore = 0.7
         }
-        return nil
+
+        let score = 0.35 + sampleScore * 0.35 + consistencyScore * 0.2 + comparisonScore * 0.1
+        return min(max(score, 0.35), 0.96)
     }
 
     var rangeEstimateAccuracyText: String {
@@ -1237,15 +1528,8 @@ struct NinebotVehicleState: Codable, Equatable {
     }
 
     var rangeEstimateAccuracyDetailText: String {
-        if let serverCount = serverPrediction?.range.sampleCount,
-           serverCount > 0 {
-            if serverPrediction?.range.accuracySource == "measured" {
-                let verifiedCount = serverPrediction?.range.measuredSampleCount ?? serverCount
-                return "实测预测误差 · \(verifiedCount) 次已验证行程"
-            }
-            return "算法服务端 · \(serverCount) 次有效行程"
-        }
-        return serverPrediction == nil ? "服务端未返回算法指标" : "服务端样本不足"
+        guard observedRangeSampleCount > 0 else { return "等待有效行程样本" }
+        return "本地模型 · \(observedRangeSampleCount) 次有效行程"
     }
 
     var rangeModelSummaryText: String {
@@ -1254,27 +1538,25 @@ struct NinebotVehicleState: Codable, Equatable {
     }
 
     var rangeModelInsightText: String {
-        if usesServerAlgorithmEstimate {
-            if serverPrediction?.range.source == "default" {
-                return "服务端样本不足，当前使用默认算法估算。"
-            }
-            if let accuracy = rangeEstimateAccuracy, accuracy >= 0.82 {
-                return "服务端近期样本稳定，估算可信。"
-            }
-            return "服务端已根据近期行程持续校准。"
+        guard observedRangeSampleCount > 0 else { return "刷新更多行程后生成本地估算。" }
+        if let rangeEstimateAccuracy, rangeEstimateAccuracy >= 0.82 {
+            return "近期样本稳定，估算可信。"
         }
-        if serverPrediction != nil {
-            return "服务端未给出可用算法续航，当前显示官方预估。"
+        if observedRangeSampleCount < 5 {
+            return "样本偏少，后续行程会继续校准。"
         }
-        return "服务端未返回算法预测，当前显示官方预估。"
+        return "样本波动较大，已降低本地模型权重。"
     }
 
     var localEstimatedMileage: Double? {
-        if let serverEstimatedMileage = serverPrediction?.range.estimatedRange,
-           serverEstimatedMileage >= 0 {
-            return serverEstimatedMileage
+        if let interfaceEstimatedMileage, let observedEstimatedMileage {
+            let weight = observedRangeBlendWeight ?? 0.18
+            return max(interfaceEstimatedMileage + (observedEstimatedMileage - interfaceEstimatedMileage) * weight, 0)
         }
-        return officialEstimatedMileage
+        if let observedEstimatedMileage {
+            return max(observedEstimatedMileage, 0)
+        }
+        return interfaceEstimatedMileage
     }
 
     var localEstimatedMileageText: String {
@@ -1282,37 +1564,17 @@ struct NinebotVehicleState: Codable, Equatable {
         return "\(Self.numberText(localEstimatedMileage, maximumFractionDigits: 1)) km"
     }
 
-    var estimatedMileageSourceTitle: String {
-        "官方预估"
-    }
-
-    var predictionModelTitle: String {
-        usesServerAlgorithmEstimate ? "算法预估" : "官方预估"
-    }
-
-    var isUsingDefaultAlgorithmFallback: Bool {
-        serverPrediction?.range.isReady == false
-    }
-
-    var remainingChargeTimeSourceTitle: String {
-        serverPrediction?.charging.remainingMinutes == nil && serverPrediction?.charging.estimatedFullAt == nil
-            ? "接口剩余"
-            : "服务端剩余"
-    }
-
     var localEstimateBasisText: String {
-        if let prediction = serverPrediction,
-           let estimatedRange = prediction.range.estimatedRange,
-           estimatedRange >= 0 {
-            let sampleText = prediction.range.sampleCount.map { "\($0) 次有效行程" } ?? "历史样本"
-            switch prediction.range.source ?? "" {
-            case "personalized", "personalized_blend":
-                return "算法服务端结合官方预估和 \(sampleText) 持续校准。"
-            default:
-                return "服务端默认算法基于 \(sampleText) 计算。"
-            }
+        if let observedKmPerBatteryPercent, interfaceEstimatedMileage != nil {
+            return "结合接口续航和 \(observedRangeSampleCount) 次近期行程，约 \(Self.numberText(observedKmPerBatteryPercent, maximumFractionDigits: 2)) km/%。"
         }
-        return "服务端未返回算法预测，当前显示官方预估。"
+        if let observedKmPerBatteryPercent {
+            return "按 \(observedRangeSampleCount) 次近期行程估算，约 \(Self.numberText(observedKmPerBatteryPercent, maximumFractionDigits: 2)) km/%。"
+        }
+        if rangePerBatteryPercent != nil {
+            return "按接口续航估算。"
+        }
+        return "刷新更多行程后生成估算。"
     }
 
     var monthEnergyPerKm: Double? {
@@ -1339,21 +1601,36 @@ struct NinebotVehicleState: Codable, Equatable {
 
     var dailyAverageMileageText: String {
         guard let monthMileage else { return "-- km/日" }
-        let day = max(Calendar.current.component(.day, from: updatedAt), 1)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let day = max(calendar.component(.day, from: updatedAt), 1)
         let value = monthMileage / Double(day)
         return "\(Self.numberText(value, maximumFractionDigits: 1)) km/日"
     }
 
     var todayMileage: Double? {
-        if let record = dailyMileages.last(where: { record in
+        // Ninebot's daily travel buckets are based on China Standard Time,
+        // while an iPhone may be configured for another timezone. Using
+        // Calendar.current here made the same day's record miss on devices in
+        // North America, producing a blank "今日里程" card.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let sameDayRecords = dailyMileages.filter { record in
             guard let date = record.date else { return false }
-            return Calendar.current.isDateInToday(date)
-        }) {
-            return record.mileage
+            return calendar.isDate(date, inSameDayAs: updatedAt)
+        }
+        if let mileage = sameDayRecords.map(\.mileage).max() {
+            // Some upstream payloads include both an earlier partial total and
+            // the latest daily total. Prefer the largest non-negative total so
+            // the Today card does not briefly regress to an older sample.
+            return mileage
         }
 
-        let currentDay = Calendar.current.component(.day, from: updatedAt)
-        return dailyMileages.last(where: { $0.day == currentDay })?.mileage
+        let currentDay = calendar.component(.day, from: updatedAt)
+        return dailyMileages
+            .filter { $0.day == currentDay }
+            .map(\.mileage)
+            .max()
     }
 
     var todayMileageText: String {
@@ -1390,6 +1667,20 @@ struct NinebotVehicleState: Codable, Equatable {
     var averageSpeedText: String {
         guard let averageSpeed else { return "-- km/h" }
         return "\(Self.numberText(averageSpeed, maximumFractionDigits: 1)) km/h"
+    }
+
+    var maximumSpeed: Double? {
+        let explicit = [
+            self.interfaceMaximumSpeed,
+            rides.compactMap(\.maximumSpeedFromRaw).max(),
+            rides.compactMap(rideSpeed).max()
+        ].compactMap { $0 }.filter { $0 > 0 && $0 <= 120 }
+        return explicit.max()
+    }
+
+    var maximumSpeedText: String {
+        guard let maximumSpeed else { return "-- km/h" }
+        return "\(Self.numberText(maximumSpeed, maximumFractionDigits: 1)) km/h"
     }
 
     var rides: [NinebotRideRecord] {
@@ -1473,9 +1764,6 @@ struct NinebotVehicleState: Codable, Equatable {
         if isPoweredOn == false {
             warnings.append("上电状态为 0，请确认车辆电源")
         }
-        if isLocked == false {
-            warnings.append("车辆当前未锁车")
-        }
         return warnings
     }
 
@@ -1541,31 +1829,13 @@ struct NinebotVehicleState: Codable, Equatable {
     }
 
     private var interfaceEstimatedMileage: Double? {
-        officialEstimatedMileage
-    }
-
-    private var usesServerAlgorithmEstimate: Bool {
-        guard let estimatedRange = serverPrediction?.range.estimatedRange,
-              estimatedRange >= 0 else {
-            return false
+        if let endurance {
+            return max(endurance, 0)
         }
-        return true
-    }
-
-    private var defaultObservedKmPerBatteryPercent: Double? {
-        let samples = observedRangeSamples
-        let totalWeight = samples.reduce(0) { $0 + $1.weightedBattery }
-        guard totalWeight > 0 else { return nil }
-        let weightedMileage = samples.reduce(0) { $0 + $1.weightedMileage }
-        return weightedMileage / totalWeight
-    }
-
-    private var serverRemainingChargeMinutes: Double? {
-        guard let charging = serverPrediction?.charging else { return nil }
-        if let estimatedFullAt = charging.estimatedFullAt {
-            return max(estimatedFullAt.timeIntervalSinceNow / 60, 0)
+        if let aiEstimatedMileage {
+            return max(aiEstimatedMileage, 0)
         }
-        return charging.remainingMinutes
+        return nil
     }
 
     private var normalizedBatteryPercent: Double? {
@@ -1576,11 +1846,6 @@ struct NinebotVehicleState: Codable, Equatable {
     private var observedEstimatedMileage: Double? {
         guard let normalizedBatteryPercent, let observedKmPerBatteryPercent else { return nil }
         return max(observedKmPerBatteryPercent * normalizedBatteryPercent, 0)
-    }
-
-    private var defaultObservedEstimatedMileage: Double? {
-        guard let normalizedBatteryPercent, let defaultObservedKmPerBatteryPercent else { return nil }
-        return max(defaultObservedKmPerBatteryPercent * normalizedBatteryPercent, 0)
     }
 
     private var observedRangeSamples: [ObservedRangeSample] {
@@ -1680,6 +1945,31 @@ struct NinebotVehicleHistoryPoint: Codable, Equatable, Identifiable {
     var isCharging: Bool?
     var isLocked: Bool?
     var isPoweredOn: Bool?
+    var chargingPower: Double?
+    var batteryVoltage: Double?
+    var batteryCurrent: Double?
+    var batteryTemperature: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case id, sn, date, battery, endurance, totalMileage, isCharging, isLocked, isPoweredOn, chargingPower, batteryVoltage, batteryCurrent, batteryTemperature
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        sn = try container.decode(String.self, forKey: .sn)
+        date = try container.decode(Date.self, forKey: .date)
+        battery = try container.decodeIfPresent(Int.self, forKey: .battery)
+        endurance = try container.decodeIfPresent(Double.self, forKey: .endurance)
+        totalMileage = try container.decodeIfPresent(Double.self, forKey: .totalMileage)
+        isCharging = try container.decodeIfPresent(Bool.self, forKey: .isCharging)
+        isLocked = try container.decodeIfPresent(Bool.self, forKey: .isLocked)
+        isPoweredOn = try container.decodeIfPresent(Bool.self, forKey: .isPoweredOn)
+        chargingPower = try container.decodeIfPresent(Double.self, forKey: .chargingPower)
+        batteryVoltage = try container.decodeIfPresent(Double.self, forKey: .batteryVoltage)
+        batteryCurrent = try container.decodeIfPresent(Double.self, forKey: .batteryCurrent)
+        batteryTemperature = try container.decodeIfPresent(Double.self, forKey: .batteryTemperature)
+    }
 
     init(sn: String, state: NinebotVehicleState) {
         self.sn = sn
@@ -1690,6 +1980,10 @@ struct NinebotVehicleHistoryPoint: Codable, Equatable, Identifiable {
         self.isCharging = state.isCharging
         self.isLocked = state.isLocked
         self.isPoweredOn = state.isPoweredOn
+        self.chargingPower = state.chargingPower
+        self.batteryVoltage = state.batteryVoltage
+        self.batteryCurrent = state.batteryCurrent
+        self.batteryTemperature = state.batteryTemperature
         self.id = "\(sn)-\(Int(state.updatedAt.timeIntervalSince1970))"
     }
 }
@@ -1768,6 +2062,14 @@ struct NinebotDashboard: Codable, Equatable {
     var vehicles: [NinebotVehicleSnapshot]
     var selectedSN: String?
     var updatedAt: Date
+    /// The aggregate endpoint returns `refreshing` when it has intentionally
+    /// served the last complete snapshot while publishing a newer one.
+    /// Optional keeps dashboards persisted by earlier app versions decodable.
+    var syncState: String? = nil
+
+    var isServerRefreshPending: Bool {
+        syncState?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "refreshing"
+    }
 
     var primaryVehicle: NinebotVehicleSnapshot? {
         if let selectedSN, let selected = vehicles.first(where: { $0.vehicle.sn == selectedSN }) {
@@ -1798,6 +2100,7 @@ struct NinebotDashboard: Codable, Equatable {
                     batteryTemperature: 28.5,
                     batteryCycleCount: 36,
                     chargingPower: 0,
+                    interfaceMaximumSpeed: 31.4,
                     endurance: 42.5,
                     aiEstimatedMileage: 38.2,
                     isCharging: false,

@@ -9,14 +9,6 @@ struct NinebotWidgetEntry: TimelineEntry {
 }
 
 struct NinebotTimelineProvider: TimelineProvider {
-    private static let refreshSession: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 8
-        configuration.timeoutIntervalForResource = 12
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: configuration)
-    }()
-
     func placeholder(in context: Context) -> NinebotWidgetEntry {
         NinebotWidgetEntry(date: Date(), dashboard: .preview, errorMessage: nil)
     }
@@ -54,7 +46,7 @@ struct NinebotTimelineProvider: TimelineProvider {
         let startedAt = Date()
         let store = NinebotSharedStore()
         let cached = store.loadDashboard()
-        let configuration = store.loadConfiguration() ?? NinebotServerConfiguration(baseURLString: "", bearerToken: "")
+        let configuration = store.loadConfiguration() ?? NinebotProxyConfiguration(baseURLString: "", bearerToken: "")
 
         guard configuration.isUsable else {
             store.saveLastWidgetRefreshEvent(NinebotRefreshEvent(
@@ -63,7 +55,7 @@ struct NinebotTimelineProvider: TimelineProvider {
                 startedAt: startedAt,
                 endedAt: Date(),
                 success: false,
-                message: "未配置服务器"
+                message: "未配置代理"
             ))
             return NinebotWidgetEntry(
                 date: Date(),
@@ -74,7 +66,7 @@ struct NinebotTimelineProvider: TimelineProvider {
         }
 
         do {
-            let dashboard = try await NinebotServerClient(configuration: configuration, session: Self.refreshSession)
+            let dashboard = try await NinebotProxyClient(configuration: configuration)
                 .fetchDashboard(selectedSN: cached?.selectedSN)
             let archivedDashboard = store.saveDashboard(dashboard)
             store.saveLastWidgetRefreshEvent(NinebotRefreshEvent(

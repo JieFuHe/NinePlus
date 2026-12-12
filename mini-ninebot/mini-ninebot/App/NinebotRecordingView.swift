@@ -9,6 +9,7 @@ struct NinebotRecordingView: View {
     @ObservedObject var model: NinebotViewModel
     @StateObject private var recorder = NinebotRideRecorder()
     @State private var pendingRecord: NinebotRecordedRide?
+    @State private var selectedStatisticsMonth: Int?
 
     private var snapshot: NinebotVehicleSnapshot? {
         model.dashboard.primaryVehicle
@@ -25,11 +26,14 @@ struct NinebotRecordingView: View {
                         .padding(16)
                         .ninePlusCard(cornerRadius: 28)
 
+                    MonthlyRideStatisticsCard(
+                        records: model.recordedRides(for: snapshot?.vehicle.sn),
+                        selectedMonth: $selectedStatisticsMonth
+                    )
+
                     RecordingSpeedGauge(
                         speedKmh: recorder.currentSpeedKmh,
                         maxSpeedKmh: recorder.maxSpeedKmh,
-                        accelerationG: recorder.currentAccelerationG,
-                        gpsQuality: recorder.gpsQuality,
                         isRecording: recorder.isRecording
                     )
                     .padding(.horizontal, 12)
@@ -69,7 +73,8 @@ struct NinebotRecordingView: View {
         }
         .navigationTitle("记录")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarBackground(Color.teslaPageBackground, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .sheet(item: $pendingRecord) { record in
             RideAssociationSheet(snapshot: snapshot, record: record) { rideID in
                 var savedRecord = record
@@ -88,43 +93,6 @@ struct NinebotRecordingView: View {
     }
 }
 
-enum RecordingGPSQuality: Equatable {
-    case waiting
-    case stabilizing
-    case good
-    case weak
-    case unavailable
-
-    var title: String {
-        switch self {
-        case .waiting: return "等待 GPS"
-        case .stabilizing: return "校准中"
-        case .good: return "GPS 稳定"
-        case .weak: return "GPS 弱"
-        case .unavailable: return "定位不可用"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .waiting: return "location"
-        case .stabilizing: return "scope"
-        case .good: return "location.fill"
-        case .weak: return "location.slash"
-        case .unavailable: return "exclamationmark.triangle.fill"
-        }
-    }
-
-    var tint: Color {
-        switch self {
-        case .waiting, .stabilizing: return Color.teslaSecondaryText
-        case .good: return Color.teslaGreen
-        case .weak: return .orange
-        case .unavailable: return .red
-        }
-    }
-}
-
 @MainActor
 final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var authorizationStatus: CLAuthorizationStatus = .notDetermined
@@ -133,7 +101,6 @@ final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDe
     @Published private(set) var currentAccelerationG: Double = 0
     @Published private(set) var maxSpeedKmh: Double = 0
     @Published private(set) var maxAccelerationG: Double = 0
-    @Published private(set) var gpsQuality: RecordingGPSQuality = .waiting
     @Published private(set) var distanceMeters: Double = 0
     @Published private(set) var points: [NinebotRideTrackPoint] = []
     @Published private(set) var currentLocationPoint: NinebotRideTrackPoint?
@@ -147,29 +114,19 @@ final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDe
     private var lastLocation: CLLocation?
     private var lastSpeedMPS: Double?
     private var lastAcceptedLocationAt: Date?
-    private var smoothedSpeedMPS: Double?
     private var speedSamples: [Double] = []
     private var lastMotionTimestamp: TimeInterval?
-    private var smoothedMotionG: Double?
     private var ignoreLocationUntil: Date?
-    private var ignoreMotionUntil: Date?
-    private var appActiveObserver: NSObjectProtocol?
 
-    private let maximumReasonableSpeedKmh = 132.0
-    private let maximumReasonableGPSAccelerationG = 0.75
-    private let maximumReasonableMotionG = 1.35
-    private let maximumReasonableSegmentDistance = 160.0
-    private let maximumLocationAge: TimeInterval = 6
-    private let minimumLocationDeltaTime: TimeInterval = 0.45
-    private let maximumLocationDeltaTimeForSpeed: TimeInterval = 6
+    private let maximumReasonableSpeedKmh = 120.0
+    private let maximumReasonableGPSAccelerationG = 1.5
+    private let maximumReasonableMotionG = 2.5
+    private let maximumReasonableSegmentDistance = 250.0
+    private let maximumLocationAge: TimeInterval = 8
+    private let minimumLocationDeltaTime: TimeInterval = 0.2
+    private let maximumLocationDeltaTimeForSpeed: TimeInterval = 20
     private let maximumLocationGapBeforeCooldown: TimeInterval = 8
-    private let recoveryCooldownDuration: TimeInterval = 2.2
-    private let goodHorizontalAccuracy = 35.0
-    private let maximumHorizontalAccuracy = 60.0
-    private let maximumDisplayedAccelerationMPS2 = 4.5
-    private let maximumDisplayedDecelerationMPS2 = 7.0
-    private let maximumMotionSampleGap: TimeInterval = 0.75
-    private let motionCooldownDuration: TimeInterval = 1.1
+    private let recoveryCooldownDuration: TimeInterval = 1.5
 
     override init() {
         super.init()
@@ -178,22 +135,6 @@ final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDe
         manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         manager.activityType = .automotiveNavigation
         manager.distanceFilter = 1
-        manager.pausesLocationUpdatesAutomatically = false
-        appActiveObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didBecomeActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.enterStabilizationCooldown()
-            }
-        }
-    }
-
-    deinit {
-        if let appActiveObserver {
-            NotificationCenter.default.removeObserver(appActiveObserver)
-        }
     }
 
     var elapsedSeconds: TimeInterval {
@@ -217,7 +158,6 @@ final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDe
     func startPreview() {
         guard CLLocationManager.locationServicesEnabled() else {
             lastErrorText = "系统定位服务未开启"
-            gpsQuality = .unavailable
             return
         }
 
@@ -228,14 +168,10 @@ final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDe
 
         guard isAuthorized else {
             lastErrorText = "需要定位权限才能显示实时位置"
-            gpsQuality = .unavailable
             return
         }
 
         lastErrorText = nil
-        if currentLocationPoint == nil {
-            gpsQuality = .waiting
-        }
         startMotionUpdates()
         manager.startUpdatingLocation()
         manager.requestLocation()
@@ -251,7 +187,6 @@ final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDe
         lastErrorText = nil
         guard CLLocationManager.locationServicesEnabled() else {
             lastErrorText = "系统定位服务未开启"
-            gpsQuality = .unavailable
             return
         }
 
@@ -263,7 +198,6 @@ final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDe
 
         guard isAuthorized else {
             lastErrorText = "需要定位权限才能记录轨迹"
-            gpsQuality = .unavailable
             return
         }
 
@@ -278,13 +212,9 @@ final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDe
         speedSamples = []
         lastLocation = nil
         lastSpeedMPS = nil
-        smoothedSpeedMPS = nil
         lastAcceptedLocationAt = nil
         lastMotionTimestamp = nil
-        smoothedMotionG = nil
-        gpsQuality = .stabilizing
-        ignoreLocationUntil = Date().addingTimeInterval(recoveryCooldownDuration)
-        ignoreMotionUntil = Date().addingTimeInterval(motionCooldownDuration)
+        ignoreLocationUntil = Date().addingTimeInterval(1.2)
         startedAt = Date()
         endedAt = nil
         startMotionUpdates()
@@ -326,8 +256,6 @@ final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDe
             authorizationStatus = manager.authorizationStatus
             if isAuthorized {
                 startPreview()
-            } else {
-                gpsQuality = .unavailable
             }
         }
     }
@@ -366,22 +294,6 @@ final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDe
     }
 
     private func consumeMotion(_ motion: CMDeviceMotion) {
-        if let ignoreMotionUntil, Date() < ignoreMotionUntil {
-            currentAccelerationG = 0
-            return
-        }
-
-        if let lastMotionTimestamp {
-            let deltaTime = motion.timestamp - lastMotionTimestamp
-            if deltaTime <= 0 || deltaTime > maximumMotionSampleGap {
-                self.lastMotionTimestamp = motion.timestamp
-                smoothedMotionG = nil
-                currentAccelerationG = 0
-                ignoreMotionUntil = Date().addingTimeInterval(motionCooldownDuration)
-                return
-            }
-        }
-
         if let lastMotionTimestamp, motion.timestamp < lastMotionTimestamp {
             currentAccelerationG = 0
             return
@@ -399,105 +311,100 @@ final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDe
             return
         }
 
-        let normalizedG = g < 0.025 ? 0 : g
-        let previousG = smoothedMotionG ?? 0
-        let filteredG = previousG + (normalizedG - previousG) * 0.18
-        let maxStep = 0.08
-        let rateLimitedG = min(max(filteredG, previousG - maxStep), previousG + maxStep)
-        smoothedMotionG = min(max(rateLimitedG, 0), maximumReasonableMotionG)
+        let normalizedG = g < 0.015 ? 0 : g
 
-        currentAccelerationG = smoothedMotionG ?? 0
+        currentAccelerationG = normalizedG
         if isRecording {
-            maxAccelerationG = max(maxAccelerationG, currentAccelerationG)
+            maxAccelerationG = max(maxAccelerationG, normalizedG)
         }
     }
 
     private func consume(_ location: CLLocation) {
-        if let lastLocation, location.timestamp <= lastLocation.timestamp {
-            return
-        }
-
-        updateGPSQuality(for: location)
-
-        if let ignoreLocationUntil, Date() < ignoreLocationUntil {
-            acceptBaselineLocation(location, gpsQuality: .stabilizing)
+        if let ignoreLocationUntil, location.timestamp < ignoreLocationUntil {
+            lastLocation = location
+            lastSpeedMPS = nil
+            currentSpeedKmh = 0
             return
         }
 
         let previousLocation = lastLocation
-        guard let previousLocation else {
-            acceptBaselineLocation(location, gpsQuality: location.horizontalAccuracy <= goodHorizontalAccuracy ? .good : .weak)
-            return
-        }
+        let previousSpeed = lastSpeedMPS
+        let previousDate = previousLocation?.timestamp
+        let deltaTime = previousDate.map { location.timestamp.timeIntervalSince($0) } ?? 0
+        let segmentDistance = previousLocation.map { location.distance(from: $0) } ?? 0
 
-        let deltaTime = location.timestamp.timeIntervalSince(previousLocation.timestamp)
         if shouldTreatAsRecoveredLocation(location, deltaTime: deltaTime) {
-            enterStabilizationCooldown()
-            acceptBaselineLocation(location, gpsQuality: .stabilizing)
-            return
-        }
-
-        let segmentDistance = location.distance(from: previousLocation)
-        guard deltaTime >= minimumLocationDeltaTime else {
+            let point = trackPoint(for: location, speedKmh: 0, accelerationG: 0)
+            currentLocationPoint = point
+            currentSpeedKmh = 0
+            if !motionManager.isDeviceMotionActive {
+                currentAccelerationG = 0
+            }
             lastLocation = location
-            currentLocationPoint = trackPoint(for: location, speedKmh: currentSpeedKmh, accelerationG: currentAccelerationG)
+            lastSpeedMPS = nil
+            lastAcceptedLocationAt = location.timestamp
+            ignoreLocationUntil = Date().addingTimeInterval(recoveryCooldownDuration)
             return
         }
 
-        guard let rawSpeedMPS = speedCandidate(
-            from: location,
-            previousLocation: previousLocation,
-            deltaTime: deltaTime,
-            segmentDistance: segmentDistance
-        ) else {
-            acceptBaselineLocation(location, gpsQuality: .stabilizing)
-            return
+        let speedMPS: Double
+        if location.speed >= 0, location.speedAccuracy >= 0, location.speedAccuracy <= 8 {
+            speedMPS = location.speed
+        } else if deltaTime >= minimumLocationDeltaTime, deltaTime <= maximumLocationDeltaTimeForSpeed {
+            speedMPS = max(segmentDistance / deltaTime, 0)
+        } else {
+            speedMPS = 0
         }
 
-        let rawSpeedKmh = rawSpeedMPS * 3.6
-        guard rawSpeedKmh.isFinite, rawSpeedKmh <= maximumReasonableSpeedKmh else {
+        let speedKmh = speedMPS * 3.6
+        guard speedKmh.isFinite, speedKmh <= maximumReasonableSpeedKmh else {
             rejectSpeedSample(from: location)
             return
         }
 
-        let previousSmoothedSpeed = smoothedSpeedMPS ?? lastSpeedMPS
-        let displaySpeedMPS = smoothedSpeed(rawSpeedMPS, deltaTime: deltaTime)
-        let displaySpeedKmh = displaySpeedMPS * 3.6
-
-        currentSpeedKmh = displaySpeedKmh
-        if !motionManager.isDeviceMotionActive {
-            let gpsAccelerationG = previousSmoothedSpeed.map {
-                max((displaySpeedMPS - $0) / max(deltaTime, minimumLocationDeltaTime) / 9.80665, 0)
-            } ?? 0
-            currentAccelerationG = gpsAccelerationG.isFinite && gpsAccelerationG <= maximumReasonableGPSAccelerationG ? gpsAccelerationG : 0
+        let gpsAccelerationG: Double
+        if let previousSpeed,
+           deltaTime >= minimumLocationDeltaTime,
+           deltaTime <= maximumLocationDeltaTimeForSpeed {
+            gpsAccelerationG = max((speedMPS - previousSpeed) / deltaTime / 9.80665, 0)
+        } else {
+            gpsAccelerationG = 0
         }
 
-        let point = trackPoint(for: location, speedKmh: displaySpeedKmh, accelerationG: currentAccelerationG)
+        guard gpsAccelerationG.isFinite, gpsAccelerationG <= maximumReasonableGPSAccelerationG else {
+            rejectSpeedSample(from: location)
+            return
+        }
+
+        let sanitizedGPSAccelerationG = gpsAccelerationG.isFinite && gpsAccelerationG <= maximumReasonableGPSAccelerationG ? gpsAccelerationG : 0
+
+        currentSpeedKmh = speedKmh
+        if !motionManager.isDeviceMotionActive {
+            currentAccelerationG = sanitizedGPSAccelerationG
+        }
+
+        let point = trackPoint(for: location, speedKmh: speedKmh, accelerationG: currentAccelerationG)
         currentLocationPoint = point
 
         if isRecording {
-            maxSpeedKmh = max(maxSpeedKmh, displaySpeedKmh)
+            maxSpeedKmh = max(maxSpeedKmh, speedKmh)
             if !motionManager.isDeviceMotionActive {
-                maxAccelerationG = max(maxAccelerationG, currentAccelerationG)
+                maxAccelerationG = max(maxAccelerationG, sanitizedGPSAccelerationG)
             }
-            speedSamples.append(displaySpeedKmh)
+            speedSamples.append(speedKmh)
 
-            if isReliableRecordingSegment(
-                location: location,
-                previousLocation: previousLocation,
-                deltaTime: deltaTime,
-                segmentDistance: segmentDistance,
-                speedMPS: displaySpeedMPS
-            ) {
+            if deltaTime >= minimumLocationDeltaTime,
+               deltaTime <= maximumLocationDeltaTimeForSpeed,
+               segmentDistance >= 0,
+               segmentDistance < maximumReasonableSegmentDistance {
                 distanceMeters += segmentDistance
-                points.append(point)
-            } else if points.isEmpty {
-                points.append(point)
             }
+
+            points.append(point)
         }
 
         lastLocation = location
-        lastSpeedMPS = displaySpeedMPS
+        lastSpeedMPS = speedMPS
         lastAcceptedLocationAt = location.timestamp
     }
 
@@ -510,10 +417,7 @@ final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDe
         }
         lastLocation = location
         lastSpeedMPS = nil
-        smoothedSpeedMPS = nil
         lastAcceptedLocationAt = location.timestamp
-        gpsQuality = .stabilizing
-        ignoreLocationUntil = Date().addingTimeInterval(recoveryCooldownDuration)
     }
 
     private func shouldTreatAsRecoveredLocation(_ location: CLLocation, deltaTime: TimeInterval) -> Bool {
@@ -525,102 +429,6 @@ final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDe
         }
 
         return deltaTime > maximumLocationGapBeforeCooldown
-    }
-
-    private func enterStabilizationCooldown() {
-        ignoreLocationUntil = Date().addingTimeInterval(recoveryCooldownDuration)
-        ignoreMotionUntil = Date().addingTimeInterval(motionCooldownDuration)
-        lastSpeedMPS = nil
-        smoothedSpeedMPS = nil
-        smoothedMotionG = nil
-        currentSpeedKmh = 0
-        currentAccelerationG = 0
-        gpsQuality = .stabilizing
-    }
-
-    private func acceptBaselineLocation(_ location: CLLocation, gpsQuality quality: RecordingGPSQuality) {
-        let point = trackPoint(for: location, speedKmh: 0, accelerationG: motionManager.isDeviceMotionActive ? currentAccelerationG : 0)
-        currentLocationPoint = point
-        currentSpeedKmh = 0
-        if !motionManager.isDeviceMotionActive {
-            currentAccelerationG = 0
-        }
-        lastLocation = location
-        lastSpeedMPS = nil
-        smoothedSpeedMPS = nil
-        lastAcceptedLocationAt = location.timestamp
-        gpsQuality = quality
-
-        if isRecording, points.isEmpty, location.horizontalAccuracy <= maximumHorizontalAccuracy {
-            points.append(point)
-        }
-    }
-
-    private func updateGPSQuality(for location: CLLocation) {
-        gpsQuality = location.horizontalAccuracy <= goodHorizontalAccuracy ? .good : .weak
-    }
-
-    private func speedCandidate(
-        from location: CLLocation,
-        previousLocation: CLLocation,
-        deltaTime: TimeInterval,
-        segmentDistance: Double
-    ) -> Double? {
-        if location.speed >= 0,
-           location.speedAccuracy >= 0,
-           location.speedAccuracy <= 6,
-           location.horizontalAccuracy <= maximumHorizontalAccuracy,
-           location.speed * 3.6 <= maximumReasonableSpeedKmh {
-            return max(location.speed, 0)
-        }
-
-        guard deltaTime >= minimumLocationDeltaTime,
-              deltaTime <= maximumLocationDeltaTimeForSpeed,
-              segmentDistance >= 0,
-              segmentDistance <= maximumReasonableSegmentDistance,
-              location.horizontalAccuracy <= maximumHorizontalAccuracy,
-              previousLocation.horizontalAccuracy <= maximumHorizontalAccuracy else {
-            return nil
-        }
-
-        let impliedSpeedMPS = segmentDistance / deltaTime
-        guard impliedSpeedMPS.isFinite,
-              impliedSpeedMPS * 3.6 <= maximumReasonableSpeedKmh else {
-            return nil
-        }
-        return max(impliedSpeedMPS, 0)
-    }
-
-    private func smoothedSpeed(_ rawSpeedMPS: Double, deltaTime: TimeInterval) -> Double {
-        guard let previous = smoothedSpeedMPS else {
-            smoothedSpeedMPS = rawSpeedMPS
-            return rawSpeedMPS
-        }
-
-        let safeDeltaTime = max(deltaTime, minimumLocationDeltaTime)
-        let maxDelta = (rawSpeedMPS >= previous ? maximumDisplayedAccelerationMPS2 : maximumDisplayedDecelerationMPS2) * safeDeltaTime
-        let limitedSpeed = min(max(rawSpeedMPS, previous - maxDelta), previous + maxDelta)
-        let alpha = limitedSpeed >= previous ? 0.34 : 0.48
-        let smoothed = previous + (limitedSpeed - previous) * alpha
-        smoothedSpeedMPS = max(smoothed, 0)
-        return smoothedSpeedMPS ?? 0
-    }
-
-    private func isReliableRecordingSegment(
-        location: CLLocation,
-        previousLocation: CLLocation,
-        deltaTime: TimeInterval,
-        segmentDistance: Double,
-        speedMPS: Double
-    ) -> Bool {
-        deltaTime >= minimumLocationDeltaTime
-            && deltaTime <= maximumLocationDeltaTimeForSpeed
-            && segmentDistance >= 0
-            && segmentDistance <= maximumReasonableSegmentDistance
-            && speedMPS >= 0
-            && speedMPS * 3.6 <= maximumReasonableSpeedKmh
-            && location.horizontalAccuracy <= maximumHorizontalAccuracy
-            && previousLocation.horizontalAccuracy <= maximumHorizontalAccuracy
     }
 
     private func trackPoint(for location: CLLocation, speedKmh: Double, accelerationG: Double) -> NinebotRideTrackPoint {
@@ -637,7 +445,7 @@ final class NinebotRideRecorder: NSObject, ObservableObject, CLLocationManagerDe
     private func isUsable(_ location: CLLocation) -> Bool {
         let age = abs(location.timestamp.timeIntervalSinceNow)
         return location.horizontalAccuracy >= 0
-            && location.horizontalAccuracy <= maximumHorizontalAccuracy
+            && location.horizontalAccuracy <= 80
             && age <= maximumLocationAge
             && (-90...90).contains(location.coordinate.latitude)
             && (-180...180).contains(location.coordinate.longitude)
@@ -712,11 +520,9 @@ private struct RecordingHeader: View {
 private struct RecordingSpeedGauge: View {
     var speedKmh: Double
     var maxSpeedKmh: Double
-    var accelerationG: Double
-    var gpsQuality: RecordingGPSQuality
     var isRecording: Bool
 
-    private let maxGaugeSpeed = 132.0
+    private let maxGaugeSpeed = 80.0
 
     var body: some View {
         ZStack {
@@ -765,47 +571,11 @@ private struct RecordingSpeedGauge: View {
                 .font(.caption.monospacedDigit().weight(.bold))
                 .foregroundStyle(Color.teslaGreen)
                 .padding(.top, 8)
-
-                HStack(spacing: 8) {
-                    RecordingGaugePill(
-                        title: gpsQuality.title,
-                        systemImage: gpsQuality.systemImage,
-                        tint: gpsQuality.tint
-                    )
-                    RecordingGaugePill(
-                        title: formatRecordingG(accelerationG),
-                        systemImage: "bolt.circle.fill",
-                        tint: accelerationG > 0.35 ? .orange : Color.teslaSecondaryText
-                    )
-                }
-                .padding(.top, 4)
             }
         }
         .frame(height: 300)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
-    }
-}
-
-private struct RecordingGaugePill: View {
-    var title: String
-    var systemImage: String
-    var tint: Color
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: systemImage)
-                .font(.caption2.weight(.bold))
-            Text(title)
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-        }
-        .foregroundStyle(tint)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(Color.teslaControlBackground)
-        .clipShape(Capsule())
     }
 }
 
@@ -827,7 +597,7 @@ private struct RecordingControlPanel: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: 58)
-            .foregroundStyle(recorder.isRecording ? .white : .black)
+            .foregroundStyle(.white)
             .background(recorder.isRecording ? Color.red : Color.teslaGreen)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .shadow(color: (recorder.isRecording ? Color.red : Color.teslaGreen).opacity(0.28), radius: 18, x: 0, y: 8)
@@ -996,6 +766,147 @@ private struct RecordingTrackPreview: View {
             )
         )
     }
+}
+
+private struct MonthlyRideStatisticsCard: View {
+    var records: [NinebotRecordedRide]
+    @Binding var selectedMonth: Int?
+
+    private let calendar = Calendar.current
+    private var months: [MonthBucket] {
+        let current = calendar.dateInterval(of: .month, for: .now)?.start ?? .now
+        return (0..<12).reversed().compactMap { offset in
+            guard let date = calendar.date(byAdding: .month, value: -offset, to: current) else { return nil }
+            let components = calendar.dateComponents([.year, .month], from: date)
+            let monthInterval = calendar.dateInterval(of: .month, for: date)
+            let rides = records.filter { record in
+                guard let monthInterval else { return false }
+                return monthInterval.contains(record.startedAt)
+            }
+            return MonthBucket(
+                key: components.year! * 100 + components.month!,
+                date: date,
+                distance: rides.reduce(0) { $0 + $1.distanceKilometers },
+                rideCount: rides.count
+            )
+        }
+    }
+
+    private var activeBucket: MonthBucket? {
+        months.first { $0.key == (selectedMonth ?? months.last?.key) }
+    }
+
+    private var maxDistance: Double { max(months.map(\.distance).max() ?? 0, 1) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("月度骑行")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(Color.teslaPrimaryText)
+                    Text("近 12 个月 · 本机记录")
+                        .font(.caption)
+                        .foregroundStyle(Color.teslaSecondaryText)
+                }
+                Spacer()
+                Image(systemName: "chart.bar.xaxis")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color.teslaGreen)
+                    .frame(width: 38, height: 38)
+                    .background(Color.teslaGreen.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(String(format: "%.1f", activeBucket?.distance ?? 0))
+                    .font(.system(size: 30, weight: .bold, design: .rounded).monospacedDigit())
+                    .contentTransition(.numericText())
+                Text("km")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.teslaSecondaryText)
+                Spacer()
+                Text("\(activeBucket?.rideCount ?? 0) 次骑行")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.teslaSecondaryText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Color.teslaCardBackground, in: Capsule())
+            }
+            .foregroundStyle(Color.teslaPrimaryText)
+
+            HStack(alignment: .bottom, spacing: 5) {
+                ForEach(months) { bucket in
+                    let isSelected = bucket.key == (selectedMonth ?? months.last?.key)
+                    VStack(spacing: 7) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) { selectedMonth = bucket.key }
+                        } label: {
+                            GeometryReader { geometry in
+                                VStack {
+                                    Spacer(minLength: 0)
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(isSelected ? Color.teslaGreen : Color.teslaGreen.opacity(bucket.distance > 0 ? 0.38 : 0.12))
+                                        .frame(height: max(4, geometry.size.height * bucket.distance / maxDistance))
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                            .frame(height: 78)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(bucket.date.formatted(.dateTime.year().month(.wide)))，\(String(format: "%.1f", bucket.distance)) 公里，\(bucket.rideCount) 次骑行")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+
+                        Text(bucket.date.formatted(.dateTime.month(.narrow)))
+                            .font(.system(size: 10, weight: isSelected ? .bold : .medium, design: .rounded))
+                            .foregroundStyle(isSelected ? Color.teslaPrimaryText : Color.teslaSecondaryText)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .padding(.top, 1)
+
+            HStack(spacing: 6) {
+                Circle().fill(Color.teslaGreen).frame(width: 6, height: 6)
+                Text(activeBucket?.date.formatted(.dateTime.year().month(.wide)) ?? "暂无数据")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color.teslaSecondaryText)
+                Spacer()
+                Text("选择柱形查看月份")
+                    .font(.caption2)
+                    .foregroundStyle(Color.teslaSecondaryText.opacity(0.8))
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(Color.teslaCardBackground)
+                .overlay(alignment: .topTrailing) {
+                    Circle()
+                        .fill(Color.teslaGreen.opacity(0.07))
+                        .frame(width: 120, height: 120)
+                        .blur(radius: 30)
+                        .offset(x: 35, y: -50)
+                        .clipped()
+                }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .stroke(Color.teslaHairline, lineWidth: 1)
+        }
+        .onChange(of: months.map(\.key)) { _, keys in
+            if let selectedMonth, !keys.contains(selectedMonth) { self.selectedMonth = keys.last }
+        }
+    }
+}
+
+private struct MonthBucket: Identifiable {
+    var key: Int
+    var date: Date
+    var distance: Double
+    var rideCount: Int
+    var id: Int { key }
 }
 
 private struct RecordingHistorySection: View {
@@ -1199,7 +1110,6 @@ private struct RecordedRideDetailHero: View {
 private struct RecordedRideTrackMap: View {
     var record: NinebotRecordedRide
     @State private var cameraPosition: MapCameraPosition
-    @State private var playbackProgress: Double = 1
 
     init(record: NinebotRecordedRide) {
         self.record = record
@@ -1234,23 +1144,6 @@ private struct RecordedRideTrackMap: View {
                         Marker("结束", systemImage: "stop.fill", coordinate: last)
                             .tint(.red)
                     }
-
-                    if let playbackCoordinate {
-                        Annotation("回放", coordinate: playbackCoordinate) {
-                            ZStack {
-                                Circle()
-                                    .fill(Color.teslaGreen.opacity(0.18))
-                                    .frame(width: 26, height: 26)
-                                Circle()
-                                    .fill(Color.teslaGreen)
-                                    .frame(width: 12, height: 12)
-                                    .overlay {
-                                        Circle()
-                                            .stroke(Color(.systemBackground), lineWidth: 2)
-                                    }
-                            }
-                        }
-                    }
                 }
 
                 if record.recordingCoordinates.isEmpty {
@@ -1268,20 +1161,6 @@ private struct RecordedRideTrackMap: View {
             }
             .frame(height: 300)
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-
-            if record.recordingCoordinates.count > 1 {
-                HStack(spacing: 10) {
-                    Image(systemName: "play.circle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.teslaGreen)
-                    Slider(value: $playbackProgress, in: 0...1)
-                        .tint(Color.teslaGreen)
-                    Text(playbackTimeText)
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(Color.teslaSecondaryText)
-                        .frame(width: 46, alignment: .trailing)
-                }
-            }
         }
         .padding(14)
         .background(Color.teslaCardBackground)
@@ -1290,18 +1169,6 @@ private struct RecordedRideTrackMap: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(Color.teslaHairline, lineWidth: 1)
         }
-    }
-
-    private var playbackCoordinate: CLLocationCoordinate2D? {
-        let coordinates = record.recordingCoordinates
-        guard !coordinates.isEmpty else { return nil }
-        let index = min(max(Int((Double(coordinates.count - 1) * playbackProgress).rounded()), 0), coordinates.count - 1)
-        return coordinates[index]
-    }
-
-    private var playbackTimeText: String {
-        let seconds = record.durationSeconds * playbackProgress
-        return formatRecordingDuration(seconds)
     }
 
     private static func region(for coordinates: [CLLocationCoordinate2D]) -> MKCoordinateRegion {
@@ -1344,7 +1211,7 @@ private struct RecordedRideDetailMetrics: View {
             RecordingDetailMetric(title: "开始", value: formatRecordingDate(record.startedAt), systemImage: "play.fill", tint: Color.teslaGreen)
             RecordingDetailMetric(title: "结束", value: formatRecordingDate(record.endedAt), systemImage: "stop.fill", tint: .red)
             RecordingDetailMetric(title: "时长", value: formatRecordingDuration(record.durationSeconds), systemImage: "timer", tint: Color.teslaSecondaryText)
-            RecordingDetailMetric(title: "均速", value: formatRecordingSpeed(record.averageSpeedKmh), systemImage: "speedometer", tint: Color.teslaGreen)
+            RecordingDetailMetric(title: "最高速度", value: formatRecordingSpeed(record.maxSpeedKmh), systemImage: "speedometer", tint: Color.teslaGreen)
             RecordingDetailMetric(title: "最快", value: formatRecordingSpeed(record.maxSpeedKmh), systemImage: "gauge.with.dots.needle.67percent", tint: .yellow)
             RecordingDetailMetric(title: "最大 G", value: formatRecordingG(record.maxAccelerationG), systemImage: "bolt.circle.fill", tint: .red)
             RecordingDetailMetric(title: "轨迹点", value: "\(record.points.count) 个", systemImage: "point.3.connected.trianglepath.dotted", tint: Color.teslaGreen)

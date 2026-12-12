@@ -1,4 +1,3 @@
-import AppIntents
 import SwiftUI
 import UIKit
 import WidgetKit
@@ -17,13 +16,6 @@ struct NinebotWidgetBundle: WidgetBundle {
             NinebotChargingLiveActivity()
         }
         #endif
-        if #available(iOS 18.0, *) {
-            NinebotRefreshControlWidget()
-            NinebotUnlockControlWidget()
-            NinebotLockControlWidget()
-            NinebotBucketControlWidget()
-            NinebotBellControlWidget()
-        }
     }
 }
 
@@ -51,76 +43,6 @@ struct NinebotLockScreenWidget: Widget {
         .configurationDisplayName("九号锁屏")
         .description("在锁屏显示九号车辆状态。")
         .supportedFamilies([.accessoryCircular, .accessoryRectangular, .accessoryInline])
-    }
-}
-
-@available(iOS 18.0, *)
-struct NinebotRefreshControlWidget: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "NinebotRefreshControlWidget") {
-            ControlWidgetButton(action: NinebotWidgetRefreshIntent()) {
-                Label("刷新车况", systemImage: "arrow.clockwise")
-            }
-            .tint(WidgetTheme.green)
-        }
-        .displayName("刷新车况")
-        .description("刷新 NineBot+ 当前车辆状态。")
-    }
-}
-
-@available(iOS 18.0, *)
-struct NinebotUnlockControlWidget: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "NinebotUnlockControlWidget") {
-            ControlWidgetButton(action: NinebotWidgetEngineStartIntent()) {
-                Label("开锁", systemImage: "lock.open.fill")
-            }
-            .tint(WidgetTheme.green)
-        }
-        .displayName("九号开锁")
-        .description("让当前车辆进入上电/解锁状态。")
-    }
-}
-
-@available(iOS 18.0, *)
-struct NinebotLockControlWidget: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "NinebotLockControlWidget") {
-            ControlWidgetButton(action: NinebotWidgetEngineStopIntent()) {
-                Label("关锁", systemImage: "lock.fill")
-            }
-            .tint(WidgetTheme.primaryText)
-        }
-        .displayName("九号关锁")
-        .description("让当前车辆进入熄火/锁车状态。")
-    }
-}
-
-@available(iOS 18.0, *)
-struct NinebotBucketControlWidget: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "NinebotBucketControlWidget") {
-            ControlWidgetButton(action: NinebotWidgetOpenBucketIntent()) {
-                Label("开座桶", systemImage: "shippingbox.fill")
-            }
-            .tint(WidgetTheme.primaryText)
-        }
-        .displayName("打开座桶")
-        .description("打开当前车辆座桶。")
-    }
-}
-
-@available(iOS 18.0, *)
-struct NinebotBellControlWidget: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "NinebotBellControlWidget") {
-            ControlWidgetButton(action: NinebotWidgetRingBellIntent()) {
-                Label("寻车", systemImage: "bell.fill")
-            }
-            .tint(WidgetTheme.primaryText)
-        }
-        .displayName("寻车鸣笛")
-        .description("让当前车辆发出寻车提示音。")
     }
 }
 
@@ -510,15 +432,14 @@ private struct NinebotHomeWidgetView: View {
 private struct SmallStatusWidget: View {
     var snapshot: NinebotVehicleSnapshot
     var vehicleImageData: Data?
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(smallWidgetBackground(for: colorScheme))
+                .fill(WidgetTheme.smallVehicleBackground)
 
             Circle()
-                .stroke(smallWidgetHaloColor(for: colorScheme), lineWidth: 20)
+                .stroke(Color.white.opacity(0.07), lineWidth: 20)
                 .frame(width: 128, height: 128)
                 .offset(x: 54, y: 40)
 
@@ -529,7 +450,7 @@ private struct SmallStatusWidget: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(snapshot.vehicle.name)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(smallWidgetSecondaryText(for: colorScheme))
+                    .foregroundStyle(.white.opacity(0.56))
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
 
@@ -545,12 +466,12 @@ private struct SmallStatusWidget: View {
                         Text(estimatedRangeDigits(snapshot.state))
                             .font(.system(size: 35, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundStyle(smallWidgetPrimaryText(for: colorScheme))
+                            .foregroundStyle(.white)
                             .lineLimit(1)
                             .minimumScaleFactor(0.58)
                         Text("km")
                             .font(.system(size: 16, weight: .semibold, design: .rounded))
-                            .foregroundStyle(smallWidgetUnitText(for: colorScheme))
+                            .foregroundStyle(.white.opacity(0.84))
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -558,15 +479,12 @@ private struct SmallStatusWidget: View {
 
                 Spacer(minLength: 34)
 
-                Text(formatWidgetTime(snapshot.state.updatedAt))
-                    .font(.caption2.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(smallWidgetTimeText(for: colorScheme))
-                    .lineLimit(1)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(smallWidgetTimeBackground(for: colorScheme))
-                    .clipShape(Capsule())
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if snapshot.state.isCharging == true {
+                    Label("充电中", systemImage: "bolt.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(WidgetTheme.green)
+                        .lineLimit(1)
+                }
             }
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -578,27 +496,20 @@ private struct SmallWidgetBatteryRing: View {
     var value: Double
     var battery: Int?
     var isCharging: Bool
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
             Circle()
-                .stroke(smallWidgetRingTrack(for: colorScheme), lineWidth: 5)
+                .stroke(.white.opacity(0.20), lineWidth: 5)
 
             Circle()
                 .trim(from: 0, to: min(max(value, 0), 1))
                 .stroke(activeColor, style: StrokeStyle(lineWidth: 5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
 
-            if isCharging {
-                Image(systemName: "bolt.fill")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(WidgetTheme.green)
-            } else {
-                Circle()
-                    .fill(smallWidgetBackground(for: colorScheme))
-                    .frame(width: 12, height: 12)
-            }
+            Circle()
+                .fill(WidgetTheme.smallVehicleBackground)
+                .frame(width: 12, height: 12)
         }
     }
 
@@ -609,131 +520,70 @@ private struct SmallWidgetBatteryRing: View {
     }
 }
 
-private func smallWidgetBackground(for colorScheme: ColorScheme) -> Color {
-    colorScheme == .dark
-        ? WidgetTheme.smallVehicleBackground
-        : Color(red: 0.965, green: 0.975, blue: 0.985)
-}
-
-private func smallWidgetHaloColor(for colorScheme: ColorScheme) -> Color {
-    colorScheme == .dark
-        ? Color.white.opacity(0.07)
-        : Color.black.opacity(0.045)
-}
-
-private func smallWidgetPrimaryText(for colorScheme: ColorScheme) -> Color {
-    colorScheme == .dark
-        ? Color.white
-        : Color(red: 0.055, green: 0.065, blue: 0.085)
-}
-
-private func smallWidgetSecondaryText(for colorScheme: ColorScheme) -> Color {
-    colorScheme == .dark
-        ? Color.white.opacity(0.56)
-        : Color(red: 0.39, green: 0.43, blue: 0.50)
-}
-
-private func smallWidgetUnitText(for colorScheme: ColorScheme) -> Color {
-    colorScheme == .dark
-        ? Color.white.opacity(0.84)
-        : Color(red: 0.24, green: 0.27, blue: 0.33)
-}
-
-private func smallWidgetRingTrack(for colorScheme: ColorScheme) -> Color {
-    colorScheme == .dark
-        ? Color.white.opacity(0.20)
-        : Color.black.opacity(0.16)
-}
-
-private func smallWidgetTimeText(for colorScheme: ColorScheme) -> Color {
-    colorScheme == .dark
-        ? Color.white.opacity(0.58)
-        : Color(red: 0.45, green: 0.48, blue: 0.54)
-}
-
-private func smallWidgetTimeBackground(for colorScheme: ColorScheme) -> Color {
-    colorScheme == .dark
-        ? Color.white.opacity(0.08)
-        : Color.white.opacity(0.72)
-}
-
 private struct MediumStatusWidget: View {
     var dashboard: NinebotDashboard
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if let primary = dashboard.primaryVehicle {
-            ZStack {
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(smallWidgetBackground(for: colorScheme))
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(primary.vehicle.name)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(WidgetTheme.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.68)
 
-                Circle()
-                    .stroke(smallWidgetHaloColor(for: colorScheme), lineWidth: 26)
-                    .frame(width: 176, height: 176)
-                    .offset(x: 126, y: 58)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .top, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(primary.vehicle.name)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(WidgetTheme.secondaryText)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.68)
-
-                            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                                Text(estimatedRangeDigits(primary.state))
-                                    .font(.system(size: 34, weight: .bold, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundStyle(WidgetTheme.primaryText)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.58)
-
-                                Text("km")
-                                    .font(.system(size: 17, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(WidgetTheme.primaryText)
-
-                                Text("预估")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(WidgetTheme.secondaryText)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                        VStack(alignment: .trailing, spacing: 3) {
-                            Text("\(formatWidgetTime(primary.state.updatedAt)) 更新")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(WidgetTheme.secondaryText)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.72)
-
-                            Text(primary.state.batteryText)
-                                .font(.system(size: 22, weight: .bold, design: .rounded))
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Text(estimatedRangeDigits(primary.state))
+                                .font(.system(size: 38, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(batteryColor(primary.state.battery, isCharging: primary.state.isCharging == true))
+                                .foregroundStyle(WidgetTheme.primaryText)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.58)
 
-                            MediumWidgetStatusPill(state: primary.state)
+                            Text("km")
+                                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                                .foregroundStyle(WidgetTheme.primaryText)
+
+                            Text("预估")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(WidgetTheme.secondaryText)
+                                .lineLimit(1)
                         }
-                        .frame(width: 108, alignment: .trailing)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    MediumBatteryProgressBar(
-                        value: primary.state.batteryFraction,
-                        battery: primary.state.battery,
-                        isCharging: primary.state.isCharging == true
-                    )
-                    .frame(height: 6)
+                    VStack(alignment: .trailing, spacing: 5) {
+                        Text("\(formatWidgetTime(primary.state.updatedAt)) 更新")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(WidgetTheme.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.72)
 
-                    Spacer(minLength: 0)
+                        Text(primary.state.batteryText)
+                            .font(.system(size: 25, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(batteryColor(primary.state.battery, isCharging: primary.state.isCharging == true))
+                            .lineLimit(1)
 
-                    MediumWidgetControlStrip(state: primary.state)
-                        .frame(height: 40)
+                        MediumWidgetStatusPill(state: primary.state)
+                    }
+                    .frame(width: 112, alignment: .trailing)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
+
+                MediumBatteryProgressBar(
+                    value: primary.state.batteryFraction,
+                    battery: primary.state.battery,
+                    isCharging: primary.state.isCharging == true
+                )
+                .frame(height: 7)
+
+                MediumWidgetControlStrip(state: primary.state)
+                    .frame(height: 44)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
         } else {
             EmptyWidgetView(message: "暂无车辆")
         }
@@ -791,10 +641,11 @@ private struct MediumWidgetStatusPill: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.78)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(WidgetTheme.controlBackground.opacity(0.86))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(WidgetTheme.cardBackground.opacity(0.86))
         .clipShape(Capsule())
+        .shadow(color: Color.black.opacity(0.04), radius: 8, x: 0, y: 3)
     }
 
     private var statusText: String {
@@ -817,105 +668,84 @@ private struct MediumWidgetControlStrip: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if state.isLocked == false {
-                MediumWidgetControlButton(intent: NinebotWidgetEngineStopIntent(), systemImage: "lock.open.fill")
-            } else {
-                MediumWidgetControlButton(intent: NinebotWidgetEngineStartIntent(), systemImage: "lock.fill")
-            }
-            MediumWidgetControlButton(intent: NinebotWidgetOpenBucketIntent(), systemImage: "shippingbox.fill")
-            MediumWidgetControlButton(intent: NinebotWidgetRingBellIntent(), systemImage: "speaker.wave.2.fill")
+            MediumWidgetControlIcon(systemImage: state.isFullyCharged ? "battery.100" : (state.isCharging == true ? "bolt.fill" : "power"))
+            MediumWidgetControlIcon(systemImage: "shippingbox.fill")
+            MediumWidgetControlIcon(systemImage: "speaker.wave.2.fill")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(WidgetTheme.controlBackground.opacity(0.92))
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(WidgetTheme.cardBackground.opacity(0.90))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: Color.black.opacity(0.05), radius: 12, x: 0, y: 5)
     }
 }
 
-private struct MediumWidgetControlButton<Intent: AppIntent>: View {
-    var intent: Intent
+private struct MediumWidgetControlIcon: View {
     var systemImage: String
 
     var body: some View {
-        Button(intent: intent) {
-            Image(systemName: systemImage)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(WidgetTheme.primaryText)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .minimumScaleFactor(0.78)
-        }
-        .buttonStyle(.plain)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        Image(systemName: systemImage)
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(WidgetTheme.primaryText)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .minimumScaleFactor(0.78)
     }
 }
 
 private struct LargeStatusWidget: View {
     var dashboard: NinebotDashboard
     var vehicleImages: [String: Data] = [:]
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if let primary = dashboard.primaryVehicle {
-            ZStack {
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(smallWidgetBackground(for: colorScheme))
-
-                Circle()
-                    .stroke(smallWidgetHaloColor(for: colorScheme), lineWidth: 38)
-                    .frame(width: 288, height: 288)
-                    .offset(x: 164, y: 130)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .top, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(primary.vehicle.name)
-                                .font(.headline.weight(.semibold))
-                                .foregroundStyle(WidgetTheme.primaryText)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.76)
-                            Text("\(formatWidgetTime(primary.state.updatedAt)) 更新")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(WidgetTheme.secondaryText)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                        WidgetVehicleImage(imageData: vehicleImages[primary.vehicle.sn])
-                            .frame(width: 142, height: 72)
-                    }
-
-                    HStack(alignment: .lastTextBaseline, spacing: 10) {
-                        Text(estimatedRangeText(primary.state))
-                            .font(.system(size: 39, weight: .bold, design: .rounded))
-                            .monospacedDigit()
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(primary.vehicle.name)
+                            .font(.headline.weight(.semibold))
                             .foregroundStyle(WidgetTheme.primaryText)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.52)
-
-                        Spacer(minLength: 8)
-
-                        Text(primary.state.batteryText)
-                            .font(.system(size: 34, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(batteryColor(primary.state.battery, isCharging: primary.state.isCharging == true))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.58)
+                            .minimumScaleFactor(0.76)
+                        Text("\(formatWidgetTime(primary.state.updatedAt)) 更新")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(WidgetTheme.secondaryText)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    WidgetBatteryBar(value: primary.state.batteryFraction, isCharging: primary.state.isCharging == true, height: 7)
-
-                    HStack(spacing: 8) {
-                        WidgetInfoTile(title: "本月日均", value: primary.state.dailyAverageMileageText, systemImage: "calendar")
-                        WidgetInfoTile(title: "行程均速", value: primary.state.averageSpeedText, systemImage: "speedometer")
-                        WidgetInfoTile(title: "最近骑行", value: primary.state.lastRideSummaryText, systemImage: "point.topleft.down.curvedto.point.bottomright.up")
-                    }
-                    .frame(height: 60)
-
-                    Spacer(minLength: 0)
-
-                    WidgetLargeControlStrip(state: primary.state)
-                        .frame(height: 44)
+                    WidgetVehicleImage(imageData: vehicleImages[primary.vehicle.sn])
+                        .frame(width: 142, height: 72)
                 }
-                .padding(14)
+
+                HStack(alignment: .lastTextBaseline, spacing: 10) {
+                    Text(estimatedRangeText(primary.state))
+                        .font(.system(size: 39, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(WidgetTheme.primaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.52)
+
+                    Spacer(minLength: 8)
+
+                    Text(primary.state.batteryText)
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(batteryColor(primary.state.battery, isCharging: primary.state.isCharging == true))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.58)
+                }
+
+                WidgetBatteryBar(value: primary.state.batteryFraction, isCharging: primary.state.isCharging == true, height: 7)
+
+                HStack(spacing: 8) {
+                    WidgetInfoTile(title: "本月日均", value: primary.state.dailyAverageMileageText, systemImage: "calendar")
+                    WidgetInfoTile(title: "行程最高速度", value: primary.state.maximumSpeedText, systemImage: "speedometer")
+                    WidgetInfoTile(title: "最近骑行", value: primary.state.lastRideSummaryText, systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                }
+                .frame(height: 60)
+
+                WidgetLargeControlStrip(state: primary.state)
+                    .frame(height: 44)
             }
+            .padding(14)
         } else {
             EmptyWidgetView(message: "暂无车辆")
         }
@@ -1039,53 +869,38 @@ private struct WidgetLargeControlStrip: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if state.isLocked == false {
-                WidgetLargeControlItem(
-                    intent: NinebotWidgetEngineStopIntent(),
-                    title: "关锁",
-                    systemImage: "lock.open.fill",
-                    accent: WidgetTheme.primaryText
-                )
-            } else {
-                WidgetLargeControlItem(
-                    intent: NinebotWidgetEngineStartIntent(),
-                    title: "开锁",
-                    systemImage: "lock.fill",
-                    accent: WidgetTheme.primaryText
-                )
-            }
-            WidgetLargeControlItem(intent: NinebotWidgetOpenBucketIntent(), title: "座桶", systemImage: "shippingbox.fill", accent: WidgetTheme.primaryText)
-            WidgetLargeControlItem(intent: NinebotWidgetRingBellIntent(), title: "寻车", systemImage: "bell.fill", accent: WidgetTheme.primaryText)
+            WidgetLargeControlItem(
+                title: state.isFullyCharged ? "已满" : (state.isCharging == true ? "充电" : "电源"),
+                systemImage: state.isFullyCharged ? "battery.100" : (state.isCharging == true ? "bolt.fill" : "power"),
+                accent: (state.isFullyCharged || state.isCharging == true) ? WidgetTheme.green : WidgetTheme.primaryText
+            )
+            WidgetLargeControlItem(title: "座桶", systemImage: "shippingbox.fill", accent: WidgetTheme.primaryText)
+            WidgetLargeControlItem(title: "寻车", systemImage: "bell.fill", accent: WidgetTheme.primaryText)
         }
     }
 }
 
-private struct WidgetLargeControlItem<Intent: AppIntent>: View {
-    var intent: Intent
+private struct WidgetLargeControlItem: View {
     var title: String
     var systemImage: String
     var accent: Color
 
     var body: some View {
-        Button(intent: intent) {
-            HStack(spacing: 5) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .frame(width: 18, height: 18)
+        HStack(spacing: 5) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(accent)
+                .frame(width: 18, height: 18)
 
-                Text(title)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(WidgetTheme.primaryText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(WidgetTheme.primaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
         }
-        .buttonStyle(.plain)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(WidgetTheme.controlBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 

@@ -93,7 +93,7 @@ struct NinebotServerClient {
             }
             let dashboardObject = dashboard?.objectValue
             let status: JSONValue?
-            let travel: JSONValue?
+            var travel: JSONValue?
             let battery: JSONValue?
             let prediction: NinebotServerPrediction?
             let stableState = dashboardObject?["state"]
@@ -104,6 +104,9 @@ struct NinebotServerClient {
                     ? dashboardObject?["battery"]
                     : stableState
                 prediction = dashboardObject?["prediction"].flatMap(Self.serverPrediction)
+                if travel == nil {
+                    travel = try? await fetchTravel(sn: vehicle.sn, month: currentMonth)
+                }
             } else if let dashboardObject,
                Self.hasVehicleStatus(dashboardObject["status"]),
                Self.hasBatteryData(dashboardObject["battery"]) {
@@ -111,6 +114,9 @@ struct NinebotServerClient {
                 travel = dashboardObject["travel"]
                 battery = dashboardObject["battery"]
                 prediction = dashboardObject["prediction"].flatMap(Self.serverPrediction)
+                if travel == nil {
+                    travel = try? await fetchTravel(sn: vehicle.sn, month: currentMonth)
+                }
             } else {
                 // Status and battery are the authoritative snapshot.  Never turn a
                 // failed request into an empty, apparently successful dashboard.
@@ -127,12 +133,12 @@ struct NinebotServerClient {
                 battery = fallbackBattery
                 prediction = try? await fetchPrediction(sn: vehicle.sn)
             }
-            let monthlyTravels = await fetchMonthlyTravels(
-                sn: vehicle.sn,
-                authDate: vehicle.authDate,
-                currentMonth: currentMonth,
-                currentTravel: travel
-            )
+            // The home screen only needs the current month's travel payload.
+            // Fetching every month since binding here made a dashboard open wait
+            // on a serial chain of cloud calls and frequently left the UI with
+            // an incomplete snapshot. Historical months are loaded by the trip
+            // screen on demand; the server status already supplies the odometer.
+            let monthlyTravels = travel.map { [$0] }
             var state = Self.vehicleState(
                 status: status,
                 travel: travel,
@@ -178,55 +184,34 @@ struct NinebotServerClient {
     }
 
     func syncTravelMonth(sn: String, month: String, pageSize: Int = 20) async throws -> NinebotTravelPage {
-        let payload = try await request(
-            method: "POST",
-            path: ["vehicles", sn, "travel-sync"],
-            queryItems: [
-                URLQueryItem(name: "month", value: month),
-                URLQueryItem(name: "page_size", value: "\(pageSize)")
-            ]
-        )
+        // Keep the legacy client on the same fast, single-page path as the
+        // current app. A complete month is fetched progressively by callers,
+        // never as a foreground 120-second archive operation.
+        let payload = try await fetchTravel(sn: sn, month: month, page: 1, pageSize: pageSize)
         return Self.travelPage(from: payload, fallbackMonth: month)
     }
 
-    private func fetchTravel(sn: String, month: String) async throws -> JSONValue {
+    private func fetchTravel(
+        sn: String,
+        month: String,
+        page: Int = 1,
+        pageSize: Int = 20
+    ) async throws -> JSONValue {
         try await request(
             method: "GET",
             path: ["vehicles", sn, "travel"],
-            queryItems: [URLQueryItem(name: "month", value: month)]
+            queryItems: [
+                URLQueryItem(name: "month", value: month),
+                URLQueryItem(name: "page", value: "\(page)"),
+                URLQueryItem(name: "page_size", value: "\(pageSize)")
+            ],
+            timeoutInterval: 15
         )
     }
 
     private func fetchPrediction(sn: String) async throws -> NinebotServerPrediction? {
         let payload = try await request(method: "GET", path: ["vehicles", sn, "prediction"])
         return Self.serverPrediction(from: payload)
-    }
-
-    private func fetchMonthlyTravels(
-        sn: String,
-        authDate: Date?,
-        currentMonth: String,
-        currentTravel: JSONValue?
-    ) async -> [JSONValue]? {
-        let months = Self.monthStrings(from: authDate, through: Date())
-        guard !months.isEmpty else {
-            return currentTravel.map { [$0] }
-        }
-
-        var payloads: [JSONValue] = []
-        for month in months {
-            if month == currentMonth, let currentTravel {
-                payloads.append(currentTravel)
-                continue
-            }
-
-            do {
-                payloads.append(try await fetchTravel(sn: sn, month: month))
-            } catch {
-                return nil
-            }
-        }
-        return payloads
     }
 
     func registerPushDevice(token: String, bundleID: String, environment: String) async throws {
@@ -277,12 +262,13 @@ struct NinebotServerClient {
         method: String,
         path: [String],
         queryItems: [URLQueryItem] = [],
-        body: [String: String]? = nil
+        body: [String: String]? = nil,
+        timeoutInterval: TimeInterval = 20
     ) async throws -> JSONValue {
         let url = try buildURL(path: path, queryItems: queryItems)
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = 20
+        request.timeoutInterval = timeoutInterval
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
         let token = configuration.bearerToken.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -431,7 +417,7 @@ private extension NinebotServerClient {
 
         return NinebotVehicleInfo(
             sn: sn,
-            name: firstString(["device_name", "deviceName", "ble_name"], in: object) ?? sn,
+            name: firstString(["device_name", "deviceName"], in: object) ?? sn,
             model: model,
             imageURLString: firstString(["v6_light_img_url", "img_url", "img"], in: object),
             raw: object
@@ -529,9 +515,37 @@ private extension NinebotServerClient {
 
     static func travelPage(from value: JSONValue, fallbackMonth: String) -> NinebotTravelPage {
         let object = value.objectValue ?? [:]
-        let rides = object["list"]?.arrayValue ?? []
-        let records = rides.enumerated().compactMap { index, value in
-            rideRecord(from: value, index: index)
+        // `/travel-sync` returns its rows as `records` (and also `items`),
+        // while upstream/legacy reads may use `list`, `rows`, `travels`, or a
+        // root array. Accept every documented shape so a successful historical
+        // month response cannot be parsed as an empty list on iOS.
+        func rows(in value: JSONValue, depth: Int = 0) -> [JSONValue]? {
+            if let direct = value.arrayValue { return direct }
+            guard depth < 4, let nested = value.objectValue else { return nil }
+            for key in ["records", "items", "list", "rows", "travels", "travel_list", "travelList", "trip_list", "tripList"] {
+                if let direct = nested[key]?.arrayValue { return direct }
+            }
+            for key in ["data", "result", "response", "payload", "body", "travel", "travel_data", "travelData"] {
+                if let wrapped = nested[key], let result = rows(in: wrapped, depth: depth + 1) {
+                    return result
+                }
+            }
+            return nil
+        }
+        let rides = rows(in: value) ?? []
+        let archiveDateFallbacks = safeArchiveDateFallbacks(for: rides, expectedMonth: fallbackMonth)
+        var records = rides.enumerated().compactMap { index, value -> NinebotRideRecord? in
+            guard var record = rideRecord(from: value, index: index) else { return nil }
+            // Some monthly archives expose only a date-only field. It is safe
+            // to use only when dates vary within the month; an identical date
+            // for every row is the monthly statement marker, not trip time.
+            if record.startedAt == nil {
+                record.startedAt = archiveDateFallbacks[index]
+            }
+            return record
+        }
+        if hasRepeatedMonthlyStatementDate(records, expectedMonth: fallbackMonth) {
+            records.indices.forEach { records[$0].startedAt = nil }
         }
         return NinebotTravelPage(
             month: firstString(["month"], in: object) ?? fallbackMonth,
@@ -540,7 +554,10 @@ private extension NinebotServerClient {
             total: object["total"]?.intValue ?? records.count,
             hasMore: object["has_more"]?.boolValue ?? object["hasMore"]?.boolValue ?? false,
             records: records,
-            raw: value
+            raw: value,
+            sourceRecordCount: object["source_record_count"]?.intValue ?? rides.count,
+            excludedWithoutStartTime: object["excluded_without_start_time"]?.intValue ?? 0,
+            upstreamComplete: object["upstream_complete"]?.boolValue ?? false
         )
     }
 
@@ -649,16 +666,18 @@ private extension NinebotServerClient {
             monthMileage: firstDouble(["total_mileages", "monthMileage"], in: travelObject),
             monthEnergy: firstDouble(["ec", "monthEnergy"], in: travelObject),
             monthUsedElectricity: firstDouble(["used_electricity", "usedElectricity"], in: travelObject),
-            lastMileage: lastRide?.mileage,
+            lastMileage: lastRide?.mileage
+                ?? firstDouble(["last_mileage", "lastMileage", "current_mileage", "currentMileage", "trip_mileage", "tripMileage", "ride_mileage", "rideMileage", "driving_mileage", "drivingMileage"], in: statusSources)
+                ?? firstDouble(["last_mileage", "lastMileage", "current_mileage", "currentMileage", "trip_mileage", "tripMileage", "ride_mileage", "rideMileage", "driving_mileage", "drivingMileage"], in: [travelObject]),
             lastEnergy: lastRide?.energy,
             lastUsedElectricity: lastRide?.usedElectricity,
             rideRecords: rideRecords.isEmpty ? nil : rideRecords,
             dailyMileageRecords: dailyMileageRecords.isEmpty ? nil : dailyMileageRecords,
+            serverPrediction: prediction,
             updatedAt: updatedAt,
             rawStatus: statusRoot.isEmpty ? nil : statusRoot,
             rawTravel: travelObject.isEmpty ? nil : travelObject,
-            rawBattery: batteryRoot.isEmpty ? nil : batteryRoot,
-            serverPrediction: prediction
+            rawBattery: batteryRoot.isEmpty ? nil : batteryRoot
         )
     }
 
@@ -678,13 +697,33 @@ private extension NinebotServerClient {
 
     static func rideRecord(from value: JSONValue, index: Int) -> NinebotRideRecord? {
         guard let object = value.objectValue else { return nil }
-        let startedAt = firstDate(
-            ["start_time", "startTime", "begin_time", "beginTime", "stime", "date", "day", "create_time", "createTime"],
-            in: object
+        let timeObjects = tripTimeObjects(from: object)
+        // `date` / `day` in the monthly archive can be the statement date
+        // (commonly the last day of the selected month), not a ride start.
+        // Only use explicit trip start/end fields so one month-end marker
+        // cannot make every historical ride appear to happen on that day.
+        let startedAt = firstTripDate(
+            [
+                "start_time", "startTime", "start_at", "startAt", "start_timestamp", "startTimestamp", "start_ts", "startTs",
+                "begin_time", "beginTime", "begin_at", "beginAt", "begin_timestamp", "beginTimestamp", "begin_ts", "beginTs",
+                "travel_start_time", "travelStartTime", "travel_start_at", "travelStartAt", "travel_start_timestamp", "travelStartTimestamp",
+                "travel_begin_time", "travelBeginTime", "travel_begin_at", "travelBeginAt", "begin_date", "beginDate",
+                "start_date_time", "startDateTime", "start_datetime", "startDatetime", "started_at", "startedAt",
+                "departure_time", "departureTime", "ride_start_time", "rideStartTime", "ride_start_at", "rideStartAt",
+                "start_time_ms", "startTimeMs", "stime", "travel_timestamp", "travelTimestamp"
+            ],
+            in: timeObjects
         )
-        let endedAt = firstDate(
-            ["end_time", "endTime", "stop_time", "stopTime", "etime", "finish_time", "finishTime"],
-            in: object
+        let endedAt = firstTripDate(
+            [
+                "end_time", "endTime", "end_at", "endAt", "end_timestamp", "endTimestamp", "end_ts", "endTs",
+                "stop_time", "stopTime", "stop_at", "stopAt", "stop_timestamp", "stopTimestamp", "finish_time", "finishTime",
+                "finish_at", "finishAt", "finish_timestamp", "finishTimestamp", "travel_end_time", "travelEndTime",
+                "travel_end_at", "travelEndAt", "travel_end_timestamp", "travelEndTimestamp", "end_date_time", "endDateTime",
+                "end_datetime", "endDatetime", "ended_at", "endedAt", "arrival_time", "arrivalTime", "ride_end_time", "rideEndTime",
+                "ride_end_at", "rideEndAt", "end_time_ms", "endTimeMs", "end_date", "endDate", "etime"
+            ],
+            in: timeObjects
         )
         let mileage = firstDouble(["mileages", "mileage", "distance", "rideMileage"], in: object)
         let energy = firstDouble(["ec", "energy", "electricity", "consume"], in: object)
@@ -863,6 +902,108 @@ private extension NinebotServerClient {
             }
         }
         return nil
+    }
+
+    static func firstTripDate(_ keys: [String], in objects: [[String: JSONValue]]) -> Date? {
+        for object in objects {
+            if let date = firstDate(keys, in: object) {
+                return date
+            }
+        }
+        return nil
+    }
+
+    static func tripTimeObjects(from object: [String: JSONValue]) -> [[String: JSONValue]] {
+        let containerKeys = [
+            "detail", "travel", "ride", "trip", "data", "record", "result", "item", "content",
+            "travel_detail", "travelDetail", "travel_info", "travelInfo", "trip_info", "tripInfo"
+        ]
+        var objects: [[String: JSONValue]] = []
+        var pending: [([String: JSONValue], Int)] = [(object, 0)]
+
+        while let (current, depth) = pending.popLast() {
+            objects.append(current)
+            guard depth < 3 else { continue }
+            for key in containerKeys {
+                if let nested = current[key]?.objectValue {
+                    pending.append((nested, depth + 1))
+                }
+            }
+        }
+        return objects
+    }
+
+    /// Date-only values are a fallback for older list responses. The monthly
+    /// API may instead repeat its statement date (usually month-end) on every
+    /// row, so that pattern is deliberately ignored rather than displayed as
+    /// a fabricated ride date.
+    static func safeArchiveDateFallbacks(for rides: [JSONValue], expectedMonth: String) -> [Date?] {
+        let candidates = rides.map { archiveDateFallback(from: $0) }
+        let validDates = candidates.compactMap { $0 }
+        guard !validDates.isEmpty else { return candidates }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = chinaTimeZone
+        let expectedComponents = expectedMonth.count == 6
+            ? (year: Int(expectedMonth.prefix(4)), month: Int(expectedMonth.suffix(2)))
+            : (year: nil, month: nil)
+        let monthMatched = candidates.map { date -> Date? in
+            guard let date else { return nil }
+            guard let expectedYear = expectedComponents.year, let expectedMonth = expectedComponents.month else {
+                return date
+            }
+            let components = calendar.dateComponents([.year, .month], from: date)
+            return components.year == expectedYear && components.month == expectedMonth ? date : nil
+        }
+        let matchedDates = monthMatched.compactMap { $0 }
+        guard !matchedDates.isEmpty else { return Array(repeating: nil, count: rides.count) }
+
+        let distinctDays = Set(matchedDates.map {
+            let components = calendar.dateComponents([.year, .month, .day], from: $0)
+            return "\(components.year ?? 0)-\(components.month ?? 0)-\(components.day ?? 0)"
+        })
+        // One repeated archive day must not be promoted to every trip's date.
+        guard distinctDays.count > 1 else { return Array(repeating: nil, count: rides.count) }
+        return monthMatched
+    }
+
+    static func archiveDateFallback(from value: JSONValue) -> Date? {
+        guard let object = value.objectValue else { return nil }
+        return firstDate(["ride_date", "rideDate", "travel_date", "travelDate", "date", "day"], in: object)
+    }
+
+    static func hasRepeatedMonthlyStatementDate(_ records: [NinebotRideRecord], expectedMonth: String) -> Bool {
+        let dates = records.compactMap(\.startedAt)
+        guard dates.count >= 2, dates.count == records.count, expectedMonth.count == 6 else { return false }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = chinaTimeZone
+        guard let expectedYear = Int(expectedMonth.prefix(4)),
+              let expectedMonthNumber = Int(expectedMonth.suffix(2)),
+              let firstDate = dates.first else {
+            return false
+        }
+        let firstComponents = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: firstDate)
+        guard firstComponents.year == expectedYear,
+              firstComponents.month == expectedMonthNumber,
+              firstComponents.hour == 0,
+              firstComponents.minute == 0,
+              firstComponents.second == 0,
+              let monthStart = calendar.date(from: DateComponents(year: expectedYear, month: expectedMonthNumber, day: 1)),
+              let lastDay = calendar.range(of: .day, in: .month, for: monthStart)?.count,
+              firstComponents.day == lastDay else {
+            return false
+        }
+
+        return dates.allSatisfy {
+            let components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: $0)
+            return components.year == firstComponents.year
+                && components.month == firstComponents.month
+                && components.day == firstComponents.day
+                && components.hour == 0
+                && components.minute == 0
+                && components.second == 0
+        }
     }
 
     static func serverDateValue(_ value: JSONValue?) -> Date? {

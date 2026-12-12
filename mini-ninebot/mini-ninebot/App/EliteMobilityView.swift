@@ -424,11 +424,11 @@ private struct EliteVehicleStage: View {
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .accessibilityLabel("Tesla Model 3 三维车辆展示")
                         .frame(maxWidth: .infinity)
-                        .frame(height: 252)
+                        .frame(height: 300)
                         .opacity(accessibilityReduceMotion ? 0.98 : 1)
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 258)
+                .frame(height: 306)
 
                 HStack(spacing: 8) {
                     Image(systemName: isCharging ? "bolt.fill" : (isRideActive ? "location.fill" : "lock.fill"))
@@ -451,7 +451,7 @@ private struct EliteVehicleStage: View {
             RoundedRectangle(cornerRadius: 30, style: .continuous)
                 .stroke(Color.eliteOutline, lineWidth: 1)
         }
-        .frame(minHeight: 442)
+        .frame(minHeight: 490)
     }
 }
 
